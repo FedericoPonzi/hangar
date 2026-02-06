@@ -7,7 +7,7 @@ USERNAME=appuser
 HOME_DIR="/home/${USERNAME}"
 
 # Ensure config dirs exist (they may be empty bind-mounts)
-mkdir -p "${HOME_DIR}/.config/gh" "${HOME_DIR}/.config/github-copilot-cli"
+mkdir -p "${HOME_DIR}/.copilot"
 
 # Adjust GID if needed
 CURRENT_GID=$(id -g "${USERNAME}" 2>/dev/null || echo "")

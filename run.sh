@@ -6,15 +6,13 @@ HOST_WORKDIR=${2:-$(pwd)}
 
 shift 2 || true
 
-HOST_GH_CONFIG=${HOST_GH_CONFIG:-"${HOME}/.config/gh-copilot"}
-HOST_COPILOT_CONFIG=${HOST_COPILOT_CONFIG:-"${HOME}/.config/github-copilot-cli-docker"}
+HOST_COPILOT_HOME=${HOST_COPILOT_HOME:-"${HOME}/dev/copilot_config"}
 
-mkdir -p "${HOST_GH_CONFIG}" "${HOST_COPILOT_CONFIG}"
+mkdir -p "${HOST_COPILOT_HOME}"
 
 docker run --rm -it \
   -e PUID="$(id -u)" -e PGID="$(id -g)" \
   -v "${HOST_WORKDIR}":/work \
-  -v "${HOST_GH_CONFIG}":/home/appuser/.config/gh \
-  -v "${HOST_COPILOT_CONFIG}":/home/appuser/.config/github-copilot-cli \
+  -v "${HOST_COPILOT_HOME}":/home/appuser/.copilot \
   -w /work \
   "${IMAGE}" "$@"

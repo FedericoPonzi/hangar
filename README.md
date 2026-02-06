@@ -41,13 +41,12 @@ If you omit the command, it defaults to `copilot --banner`:
 
 ## How It Works
 
-`run.sh` starts a container with three bind-mounts:
+`run.sh` starts a container with two bind-mounts:
 
 | Host path | Container path | Purpose |
 |-----------|---------------|---------|
 | Your project directory | `/work` | Working directory |
-| `~/.config/gh-copilot` | `/home/appuser/.config/gh` | GitHub CLI auth tokens |
-| `~/.config/github-copilot-cli-docker` | `/home/appuser/.config/github-copilot-cli` | Copilot CLI auth state |
+| `~/dev/copilot_config` | `/home/appuser/.copilot` | Copilot CLI auth & config |
 
 On startup, the entrypoint remaps the container user's UID/GID to match yours (`id -u` / `id -g`), so all files written to mounted volumes have correct ownership on the host.
 
@@ -57,8 +56,7 @@ On startup, the entrypoint remaps the container user's UID/GID to match yours (`
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HOST_GH_CONFIG` | `~/.config/gh-copilot` | Host directory for GitHub CLI config |
-| `HOST_COPILOT_CONFIG` | `~/.config/github-copilot-cli-docker` | Host directory for Copilot CLI config |
+| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Host directory for Copilot CLI auth & config |
 | `COPILOT_VERSION` | `latest` | Copilot CLI version to install at build time |
 
 ### Examples
@@ -67,12 +65,11 @@ On startup, the entrypoint remaps the container user's UID/GID to match yours (`
 # Build with a specific copilot version
 COPILOT_VERSION=1.0.5 ./build.sh my-copilot
 
-# Use custom config directories
-HOST_GH_CONFIG=~/my-gh-config HOST_COPILOT_CONFIG=~/my-copilot-config \
+# Use custom config directory
+HOST_COPILOT_HOME=~/my-copilot-config \
   ./run.sh my-copilot ~/project
 
 # Pass extra commands
-./run.sh fponzi-copilot ~/project gh auth status
 ./run.sh fponzi-copilot ~/project bash   # drop into a shell
 ```
 
@@ -89,10 +86,10 @@ HOST_GH_CONFIG=~/my-gh-config HOST_COPILOT_CONFIG=~/my-copilot-config \
 ## Troubleshooting
 
 **"Permission denied" or root-owned files**
-Make sure you're using `./run.sh` (which passes `PUID`/`PGID`). If you ran without it, fix ownership: `sudo chown -R $(id -u):$(id -g) ~/.config/gh-copilot ~/.config/github-copilot-cli-docker`
+Make sure you're using `./run.sh` (which passes `PUID`/`PGID`). If you ran without it, fix ownership: `sudo chown -R $(id -u):$(id -g) ~/dev/copilot_config`
 
 **Need to re-authenticate every time**
-The Copilot CLI stores tokens in `~/.config/github-copilot-cli/`. Verify `HOST_COPILOT_CONFIG` points to a persistent directory and that the mount is correct.
+The Copilot CLI stores tokens in `~/.copilot/config.json`. Verify `HOST_COPILOT_HOME` points to a persistent directory and that the mount is correct.
 
 **Container user conflicts**
 The entrypoint handles UID/GID collisions gracefully. If you still have issues, check `docker run` isn't overriding the entrypoint.

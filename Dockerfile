@@ -16,8 +16,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
-RUN useradd --uid 1000 --create-home --shell /bin/bash appuser 2>/dev/null || true \
-  && mkdir -p /home/appuser/.config/gh /home/appuser/.config/github-copilot-cli \
+RUN userdel -r node 2>/dev/null || true \
+  && groupdel node 2>/dev/null || true \
+  && useradd --uid 1000 --create-home --shell /bin/bash appuser \
+  && mkdir -p /home/appuser/.copilot \
   && chown -R 1000:1000 /home/appuser
 
 WORKDIR /work
