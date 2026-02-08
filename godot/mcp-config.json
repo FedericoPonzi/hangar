@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "godot": {
+      "type": "sse",
+      "url": "http://host.docker.internal:4873/sse"
+    }
+  }
+}

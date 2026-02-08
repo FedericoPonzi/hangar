@@ -83,6 +83,24 @@ HOST_COPILOT_HOME=~/my-copilot-config \
 | `run.sh` | `docker run` wrapper with proper mounts |
 | `docker.sh` | Optional: installs Docker Engine on Ubuntu |
 
+## Godot Integration
+
+Use Copilot CLI with Godot projects via the [Godot MCP server](https://github.com/Coding-Solo/godot-mcp). Copilot can launch the editor, run scenes, capture errors, and manage your project.
+
+See [`godot/README.md`](godot/README.md) for full setup instructions. Quick version:
+
+```bash
+# Host: install and start MCP server
+./godot/install-mcp.sh
+./godot/start-mcp.sh /opt/godot/godot
+
+# Host: copy MCP config so Copilot can find it
+cp godot/mcp-config.json ~/dev/copilot_config/mcp-config.json
+
+# Host: run Copilot with your Godot project
+./run.sh fponzi-copilot ~/dev/my-project
+```
+
 ## Troubleshooting
 
 **"Permission denied" or root-owned files**
