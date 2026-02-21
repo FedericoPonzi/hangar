@@ -14,14 +14,16 @@ A containerized [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/
 ### 1. Build the image
 
 ```bash
-./build.sh fponzi-copilot          # latest copilot version
-./build.sh fponzi-copilot 1.2.3    # specific version
+./build.sh                         # latest copilot version
+./build.sh 1.2.3                   # specific version
 ```
+
+Re-run `build.sh` at any time to update Copilot CLI and other packages to the latest versions.
 
 ### 2. Authenticate (first time only)
 
 ```bash
-./run.sh fponzi-copilot ~/my-project copilot auth login --device
+./run.sh ~/my-project copilot auth login --device
 ```
 
 Follow the device-flow prompts. Credentials are saved to host-side volumes and reused on future runs.
@@ -29,14 +31,35 @@ Follow the device-flow prompts. Credentials are saved to host-side volumes and r
 ### 3. Use Copilot
 
 ```bash
-./run.sh fponzi-copilot ~/my-project copilot --banner
-./run.sh fponzi-copilot ~/my-project copilot suggest "write a bash script that finds large files"
+./run.sh ~/my-project copilot --banner
+./run.sh ~/my-project copilot suggest "write a bash script that finds large files"
 ```
 
 If you omit the command, it defaults to `copilot --banner`:
 
 ```bash
-./run.sh fponzi-copilot ~/my-project
+./run.sh ~/my-project
+```
+
+Without arguments, it uses the current directory:
+
+```bash
+./run.sh
+```
+
+### 4. (Optional) Create a shell alias
+
+Add to your `~/.bashrc` or `~/.bash_aliases`:
+
+```bash
+alias copilot-wrapper='/absolute/path/to/run.sh'
+```
+
+Then reload with `source ~/.bashrc`. Now you can run from any directory:
+
+```bash
+copilot-wrapper                        # uses current directory
+copilot-wrapper ~/my-project           # uses specific directory
 ```
 
 ## How It Works
@@ -63,14 +86,14 @@ On startup, the entrypoint remaps the container user's UID/GID to match yours (`
 
 ```bash
 # Build with a specific copilot version
-COPILOT_VERSION=1.0.5 ./build.sh my-copilot
+COPILOT_VERSION=1.0.5 ./build.sh
 
 # Use custom config directory
 HOST_COPILOT_HOME=~/my-copilot-config \
-  ./run.sh my-copilot ~/project
+  ./run.sh ~/project
 
 # Pass extra commands
-./run.sh fponzi-copilot ~/project bash   # drop into a shell
+./run.sh ~/project bash   # drop into a shell
 ```
 
 ## Files
@@ -78,7 +101,7 @@ HOST_COPILOT_HOME=~/my-copilot-config \
 | File | Description |
 |------|-------------|
 | `Dockerfile` | Image definition: Node.js + gh + Copilot CLI |
-| `entrypoint.sh` | UID/GID remapping, then drops to non-root user |
+| `entrypoint.sh` | UID/GID remapping, then drops to non-root user  |
 | `build.sh` | `docker build` wrapper |
 | `run.sh` | `docker run` wrapper with proper mounts |
 | `docker.sh` | Optional: installs Docker Engine on Ubuntu |
@@ -98,7 +121,7 @@ See [`godot/README.md`](godot/README.md) for full setup instructions. Quick vers
 cp godot/mcp-config.json ~/dev/copilot_config/mcp-config.json
 
 # Host: run Copilot with your Godot project
-./run.sh fponzi-copilot ~/dev/my-project
+./run.sh ~/dev/my-project
 ```
 
 ## Troubleshooting
