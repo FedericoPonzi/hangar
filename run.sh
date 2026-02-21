@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE=${1:-fponzi-copilot}
-HOST_WORKDIR=${2:-$(pwd)}
+IMAGE=fponzi-copilot
+HOST_WORKDIR=${1:-$(pwd)}
 
-shift 2 || true
+shift 1 || true
 
 HOST_COPILOT_HOME=${HOST_COPILOT_HOME:-"${HOME}/dev/copilot_config"}
 
