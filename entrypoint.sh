@@ -34,4 +34,7 @@ fi
 # Fix ownership of home directory
 chown -R "${PUID}:${PGID}" "${HOME_DIR}" 2>/dev/null || true
 
+# Update Copilot CLI to the latest version before starting
+npm update -g @github/copilot 2>/dev/null || true
+
 exec gosu "${USERNAME}" "$@"
