@@ -14,6 +14,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && apt-get update && apt-get install -y --no-install-recommends gh \
   && rm -rf /var/lib/apt/lists/*
 
+# Java SDK 23 (Eclipse Temurin, latest patch via Adoptium repo)
+RUN curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public \
+      | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg \
+  && echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
+      > /etc/apt/sources.list.d/adoptium.list \
+  && apt-get update && apt-get install -y --no-install-recommends temurin-23-jdk \
+  && rm -rf /var/lib/apt/lists/*
+
+# Python 3 (latest available in distro)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 python3-pip python3-venv \
+  && rm -rf /var/lib/apt/lists/*
+
+# Rust (latest stable via rustup, installed system-wide)
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH="/usr/local/cargo/bin:${PATH}"
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --default-toolchain stable --profile minimal \
+  && chmod -R a+rw $RUSTUP_HOME $CARGO_HOME
+
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
 RUN userdel -r node 2>/dev/null || true \
