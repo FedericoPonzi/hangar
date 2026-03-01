@@ -2,8 +2,6 @@ FROM node:20-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-ARG COPILOT_VERSION=latest
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl gpg git gosu ca-certificates \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -35,6 +33,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --default-toolchain stable --profile minimal \
   && chmod -R a+rw $RUSTUP_HOME $CARGO_HOME
 
+ARG COPILOT_VERSION=latest
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
 RUN userdel -r node 2>/dev/null || true \
@@ -45,8 +44,7 @@ RUN userdel -r node 2>/dev/null || true \
 
 WORKDIR /work
 
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["copilot", "--banner"]
