@@ -4,6 +4,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl gpg git gosu ca-certificates \
+    xclip xsel wl-clipboard \
     gcc g++ make libc6-dev linux-libc-dev libclang-dev pkg-config \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
@@ -45,7 +46,12 @@ RUN userdel -r node 2>/dev/null || true \
 
 WORKDIR /work
 
+COPY --chmod=755 clipboard/container-clipboard-proxy.sh /usr/local/bin/copilot-clipboard-proxy.sh
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/xclip \
+  && ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/xsel \
+  && ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/wl-copy \
+  && ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/wl-paste
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["copilot", "--banner"]
