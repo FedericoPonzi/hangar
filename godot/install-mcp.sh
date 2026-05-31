@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Install the Godot MCP server and supergateway (stdio→SSE proxy) on the HOST.
-# Run this once on your host machine (not inside the container).
-# Dependencies are installed locally in this folder (godot/node_modules).
+# Install the Godot MCP server and supergateway on the HOST and register
+# the Godot MCP server in your Copilot CLI config.
+# Run this once on your host machine.
 #
 # Prerequisites: Node.js >= 18 and npm
 #
@@ -13,17 +13,31 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
 
-# Initialize package.json if it doesn't exist
 if [ ! -f package.json ]; then
   npm init -y --silent >/dev/null 2>&1
 fi
 
-echo "Installing godot-mcp and supergateway locally in ${SCRIPT_DIR}..."
-npm install godot-mcp supergateway
+echo "Installing godot-mcp and supergateway in ${SCRIPT_DIR}..."
+npm install --silent godot-mcp supergateway
 
-echo
-echo "Done. Installed in ${SCRIPT_DIR}/node_modules/"
-echo "  - godot-mcp     (Godot MCP server, stdio transport)"
-echo "  - supergateway  (stdio → SSE bridge for remote access)"
-echo
-echo "Next: run ./start-mcp.sh to start the MCP server."
+HOST_COPILOT_HOME="${HOST_COPILOT_HOME:-${HOME}/dev/copilot_config}"
+CONFIG_FILE="${HOST_COPILOT_HOME}/mcp-config.json"
+mkdir -p "${HOST_COPILOT_HOME}"
+
+echo "Registering godot MCP server in ${CONFIG_FILE}..."
+node -e '
+const fs = require("fs");
+const path = process.argv[1];
+let cfg = { mcpServers: {} };
+if (fs.existsSync(path)) {
+  try { cfg = JSON.parse(fs.readFileSync(path, "utf8")); } catch (e) {}
+  cfg.mcpServers = cfg.mcpServers || {};
+}
+cfg.mcpServers.godot = {
+  type: "http",
+  url: "http://host.docker.internal:4873/mcp"
+};
+fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+' "${CONFIG_FILE}"
+
+echo "Done. Next: ./start-mcp.sh /path/to/godot"
