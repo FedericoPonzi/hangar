@@ -1,0 +1,256 @@
+#!/bin/bash
+# vm-init — PID1 inside the Firecracker microVM.
+#
+# Responsibilities:
+#   1. Mount the kernel virtual filesystems (proc/sys/dev/pts).
+#   2. Mount the per-run metadata disk and read project name + network + command.
+#   3. Mount the persistent Copilot config disk (/home/appuser/.copilot).
+#   4. Bring up networking (static IP + default route + DNS).
+#   5. LIVE-mount the host project directory over NFSv4 (edits are visible on the
+#      host in real time — this is a real shared filesystem, not a copy).
+#   6. Hand the serial console to the requested command running as `appuser`
+#      with a real controlling terminal (so the Copilot TUI is interactive).
+#   7. Sync, unmount, and power the VM off.
+#
+# Network values here MUST match setup-net.sh; NFS server is the host gateway.
+set +e
+
+# PID1 is exec'd by the kernel with NO PATH in its environment; bash then falls
+# back to a minimal default ("/bin:/usr/bin") that EXCLUDES /usr/sbin and /sbin.
+# gosu (/usr/sbin/gosu), usermod/groupmod (/usr/sbin) and mount.nfs (/sbin) all
+# live there, so without this `setsid -c gosu ...` fails with
+# "failed to execute gosu: No such file or directory". Export a full PATH.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:${PATH}}"
+
+GUEST_IP="172.16.0.2"
+GUEST_CIDR="24"
+GATEWAY_IP="172.16.0.1"
+DEFAULT_DNS="8.8.8.8"
+CONSOLE="/dev/ttyS0"
+
+log() { echo "[vm-init] $*" >"${CONSOLE}" 2>/dev/null || echo "[vm-init] $*"; }
+# vlog = verbose/informational log: silenced when the kernel was booted with `quiet`
+# (run.sh adds it for QUIET=1). Warnings, errors and the rescue banner always use
+# `log` so they're still visible even in quiet mode.
+QUIET=""
+vlog() { [ -n "${QUIET}" ] && return 0; log "$@"; }
+
+# 1. Kernel virtual filesystems --------------------------------------------
+mount -t proc     proc /proc            2>/dev/null
+# /proc is up now, so we can honour the kernel `quiet` flag (set by run.sh QUIET=1)
+# to silence the informational vlog lines below.
+grep -qw quiet /proc/cmdline 2>/dev/null && QUIET=1
+mount -t sysfs    sys  /sys             2>/dev/null
+mount -t devtmpfs dev  /dev             2>/dev/null
+mkdir -p /dev/pts /run
+mount -t devpts   devpts /dev/pts       2>/dev/null
+
+# 2. Metadata disk (vdc, ephemeral, regenerated every run) ------------------
+# Values are stored as raw file contents (never sourced) so unusual host
+# directory names cannot inject commands into PID1.
+PROJECT_NAME="project"
+COPILOT_DNS="${DEFAULT_DNS}"
+GUEST_TERM="xterm-256color"
+INSTANCE_ID="0"
+NFS_SERVER="${GATEWAY_IP}"
+PROJECT_EXPORT=""
+HOST_UID="1000"
+HOST_GID="1000"
+TERM_ROWS="24"
+TERM_COLS="80"
+declare -a ARGV=()
+
+mkdir -p /run/vm-meta
+if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
+  [ -s /run/vm-meta/project_name ]   && PROJECT_NAME=$(head -n1 /run/vm-meta/project_name)
+  [ -s /run/vm-meta/dns ]            && COPILOT_DNS=$(head -n1 /run/vm-meta/dns)
+  [ -s /run/vm-meta/term ]           && GUEST_TERM=$(head -n1 /run/vm-meta/term)
+  [ -s /run/vm-meta/guest_ip ]       && GUEST_IP=$(head -n1 /run/vm-meta/guest_ip)
+  [ -s /run/vm-meta/guest_cidr ]     && GUEST_CIDR=$(head -n1 /run/vm-meta/guest_cidr)
+  [ -s /run/vm-meta/gateway ]        && GATEWAY_IP=$(head -n1 /run/vm-meta/gateway)
+  [ -s /run/vm-meta/instance_id ]    && INSTANCE_ID=$(head -n1 /run/vm-meta/instance_id)
+  [ -s /run/vm-meta/nfs_server ]     && NFS_SERVER=$(head -n1 /run/vm-meta/nfs_server)
+  [ -f /run/vm-meta/project_export ] && PROJECT_EXPORT=$(head -n1 /run/vm-meta/project_export)
+  [ -s /run/vm-meta/host_uid ]       && HOST_UID=$(head -n1 /run/vm-meta/host_uid)
+  [ -s /run/vm-meta/host_gid ]       && HOST_GID=$(head -n1 /run/vm-meta/host_gid)
+  [ -s /run/vm-meta/term_rows ]      && TERM_ROWS=$(head -n1 /run/vm-meta/term_rows)
+  [ -s /run/vm-meta/term_cols ]      && TERM_COLS=$(head -n1 /run/vm-meta/term_cols)
+  if [ -f /run/vm-meta/cmd ]; then
+    while IFS= read -r line; do ARGV+=("$line"); done < /run/vm-meta/cmd
+  fi
+else
+  log "WARNING: no metadata disk (/dev/vdc); using defaults"
+fi
+[ -n "${PROJECT_NAME}" ] || PROJECT_NAME="project"
+[ -n "${COPILOT_DNS}" ]  || COPILOT_DNS="${DEFAULT_DNS}"
+[ "${#ARGV[@]}" -eq 0 ] && ARGV=(copilot --banner)
+
+# Unique hostname so concurrent VMs present distinct NFSv4 client identities.
+hostname "copilot-fc-${INSTANCE_ID}" 2>/dev/null
+
+# Remap the guest user to the HOST user's UID/GID so files created over NFS are
+# owned by you on the host and the guest can read your owner-only files. On the
+# common Ubuntu first-user (1000) this is a no-op. `-o` lets the target UID/GID
+# be reused even if another stock account already holds it (without it usermod
+# would silently fail and your files would land as the wrong host user).
+case "${HOST_GID}" in ''|*[!0-9]*) HOST_GID=1000 ;; esac
+case "${HOST_UID}" in ''|*[!0-9]*) HOST_UID=1000 ;; esac
+if [ "${HOST_GID}" != "$(id -g appuser 2>/dev/null)" ]; then
+  groupmod -o -g "${HOST_GID}" appuser 2>/dev/null
+fi
+if [ "${HOST_UID}" != "$(id -u appuser 2>/dev/null)" ]; then
+  usermod -o -u "${HOST_UID}" -g "${HOST_GID}" appuser 2>/dev/null
+fi
+if [ "$(id -u appuser 2>/dev/null)" != "${HOST_UID}" ] || \
+   [ "$(id -g appuser 2>/dev/null)" != "${HOST_GID}" ]; then
+  log "WARNING: could not remap appuser to ${HOST_UID}:${HOST_GID} (now $(id -u appuser 2>/dev/null):$(id -g appuser 2>/dev/null)); files may be owned by the wrong host user."
+fi
+chown -R "${HOST_UID}:${HOST_GID}" /home/appuser 2>/dev/null
+
+WORKDIR="/work/${PROJECT_NAME}"
+
+# 3. Persistent Copilot config disk (vdb, block, copied in/out by the host) --
+mkdir -p /home/appuser/.copilot
+if mount /dev/vdb /home/appuser/.copilot 2>/dev/null; then
+  chown appuser:appuser /home/appuser/.copilot 2>/dev/null
+else
+  log "WARNING: could not mount Copilot config disk /dev/vdb"
+fi
+
+# 4. Networking -------------------------------------------------------------
+IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '$2 != "lo" {print $2; exit}')
+IFACE="${IFACE%%@*}"
+if [ -n "${IFACE}" ]; then
+  ip addr add "${GUEST_IP}/${GUEST_CIDR}" dev "${IFACE}" 2>/dev/null
+  ip link set "${IFACE}" up 2>/dev/null
+  ip link set lo up 2>/dev/null
+  ip route add default via "${GATEWAY_IP}" 2>/dev/null
+  printf 'nameserver %s\n' "${COPILOT_DNS}" > /etc/resolv.conf
+  vlog "network up on ${IFACE} (${GUEST_IP} -> ${GATEWAY_IP}, dns ${COPILOT_DNS})"
+else
+  log "WARNING: no network interface found; the VM will be offline"
+fi
+
+# 5. LIVE project mount over NFSv4 ------------------------------------------
+# Use numeric UID/GID mapping (no idmapd needed): guest appuser uid 1000 maps to
+# host uid 1000. Hard mount so a transient host hiccup never silently drops
+# writes to your code.
+echo Y > /sys/module/nfs/parameters/nfs4_disable_idmapping 2>/dev/null
+mkdir -p "${WORKDIR}"
+# mount.nfs resolves the transport via getprotobyname("tcp"), which reads
+# /etc/protocols. If that file is missing the mount fails with
+# "Failed to find 'tcp' protocol". netbase ships the full file; this is a
+# belt-and-suspenders fallback so the live mount never breaks on a thin rootfs.
+if ! grep -qE '^tcp[[:space:]]' /etc/protocols 2>/dev/null; then
+  {
+    printf 'ip\t0\tIP\n'
+    printf 'icmp\t1\tICMP\n'
+    printf 'tcp\t6\tTCP\n'
+    printf 'udp\t17\tUDP\n'
+  } >> /etc/protocols 2>/dev/null
+fi
+# project_export is an absolute server path (already starts with /).
+NFS_SRC="${NFS_SERVER}:${PROJECT_EXPORT}"
+RESCUE=""
+mounted=""
+mnt_err=""
+# Retry briefly: just after `setup-nfs.sh` the host server can still be in its
+# post-restart grace window, or run.sh's just-in-time export may need a moment.
+for _ in 1 2 3 4 5; do
+  for v in 4.1 4.0; do
+    if mnt_err=$(mount -t nfs -o "vers=${v},proto=tcp,hard,timeo=600,retrans=2,port=2049,clientaddr=${GUEST_IP}" \
+          "${NFS_SRC}" "${WORKDIR}" 2>&1); then
+      mounted="${v}"
+      break 2
+    fi
+  done
+  sleep 1
+done
+if [ -n "${mounted}" ]; then
+  vlog "project live-mounted over NFSv${mounted}: ${NFS_SRC} -> ${WORKDIR}"
+else
+  RESCUE=1
+  log "ERROR: could not live-mount the project over NFS (${NFS_SRC})."
+  # Surface the ACTUAL failure instead of hiding it — this is what makes the
+  # difference diagnosable (server unreachable vs. export ACL vs. missing helper).
+  log "       last mount error: ${mnt_err:-<none>}"
+  if ! grep -qw nfs /proc/filesystems 2>/dev/null; then
+    log "       the guest kernel reports NO nfs support in /proc/filesystems."
+  fi
+  if ! { command -v mount.nfs >/dev/null 2>&1 || [ -x /sbin/mount.nfs ]; }; then
+    log "       /sbin/mount.nfs helper is MISSING from the rootfs — rebuild (nfs-common)."
+  fi
+  if ping -c1 -W2 "${NFS_SERVER}" >/dev/null 2>&1; then
+    log "       host ${NFS_SERVER} is reachable (ping OK) -> likely a host export/firewall issue."
+  else
+    log "       host ${NFS_SERVER} is NOT reachable (ping failed) -> host networking/NAT issue."
+  fi
+  log "       On the HOST run:  sudo ./setup-nfs.sh   (and check the firewall / project permissions)."
+fi
+
+# 6. Run the command on the serial console with a controlling terminal ------
+if [ -n "${RESCUE}" ]; then
+  # Project is NOT mounted — do NOT run the requested command in an empty dir
+  # where edits would silently vanish. Drop to a clearly-labelled rescue shell.
+  RUN_DIR_GUEST="/home/appuser"
+  ARGV=(bash)
+  {
+    echo
+    echo "############################################################"
+    echo "#  PROJECT NOT MOUNTED — rescue shell.                      #"
+    echo "#  Your project files are NOT available and changes made    #"
+    echo "#  under /work will NOT be saved. Fix NFS on the host, then  #"
+    echo "#  exit and re-run.                                          #"
+    echo "############################################################"
+    echo
+  } >"${CONSOLE}" 2>/dev/null
+else
+  RUN_DIR_GUEST="${WORKDIR}"
+fi
+
+vlog "starting: ${ARGV[*]}  (cwd ${RUN_DIR_GUEST})"
+# shellcheck disable=SC2094  # /dev/ttyS0 is a tty; reading + writing it is intended
+exec <"${CONSOLE}" >"${CONSOLE}" 2>&1
+# Give the serial console a sane line discipline + a REAL window size taken from
+# your host terminal. Firecracker's serial port carries no winsize of its own, so
+# without this the guest tty is 0x0 and full-screen TUIs (the Copilot CLI) render
+# in a single column with a dead Enter key. `stty sane` restores cooked defaults
+# (icrnl/opost/onlcr/echo); the child app re-enters raw mode for itself afterwards.
+case "${TERM_ROWS}" in ''|*[!0-9]*) TERM_ROWS=24 ;; esac
+case "${TERM_COLS}" in ''|*[!0-9]*) TERM_COLS=80 ;; esac
+stty sane 2>/dev/null
+stty rows "${TERM_ROWS}" cols "${TERM_COLS}" 2>/dev/null
+if [ -z "${RESCUE}" ]; then
+  # Make the Enter key reliably "submit" in Copilot's TUI. The TUI runs the tty in
+  # raw mode and treats Carriage Return (\r) as submit / Line Feed (\n) as
+  # insert-newline. Crucially, the raw mode it uses (libuv) clears ICRNL but does
+  # NOT clear INLCR, so INLCR survives into the app's reads. Enabling `inlcr`
+  # (translate input NL->CR) therefore guarantees Copilot receives \r for Enter
+  # whether the upstream console delivers \r or \n — fixing "Enter just adds a
+  # newline instead of sending". (The rescue bash below is line-cooked and relies
+  # on the default icrnl from `stty sane`, so this is skipped there.)
+  stty inlcr 2>/dev/null
+fi
+# shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
+setsid -c gosu appuser \
+  env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" \
+      "COLUMNS=${TERM_COLS}" "LINES=${TERM_ROWS}" \
+  bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
+    bash "${RUN_DIR_GUEST}" "${ARGV[@]}"
+
+# 7. Clean shutdown ---------------------------------------------------------
+cd /
+sync
+umount "${WORKDIR}"           2>/dev/null || umount -l "${WORKDIR}" 2>/dev/null
+umount /home/appuser/.copilot 2>/dev/null
+umount /run/vm-meta           2>/dev/null
+sync
+vlog "command exited; shutting the VM down"
+# Trigger a guest RESET (not a halt). With `reboot=k` on the kernel cmdline this
+# performs an i8042 keyboard-controller reset, which Firecracker detects and uses
+# to exit the VMM cleanly — handing your host shell back automatically. A plain
+# poweroff/halt instead leaves Firecracker running on a dead console (the cause of
+# the "System halted" hang where Ctrl-C can't get you out).
+busybox reboot -f
+echo b > /proc/sysrq-trigger 2>/dev/null   # sysrq reboot, as a fallback
+exec sleep infinity

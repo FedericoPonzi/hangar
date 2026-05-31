@@ -1,0 +1,16 @@
+# Generated VM artifacts — never commit these
+*.ext4
+*.ext4.buildinfo
+*.img
+vmlinux
+vmlinux*
+firecracker
+firecracker-*
+jailer
+*.sock
+*.fifo
+*.log
+*.lock
+
+# Per-run state
+run/

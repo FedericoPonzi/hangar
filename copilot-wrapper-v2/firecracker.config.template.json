@@ -1,0 +1,38 @@
+{
+  @LOGGER_BLOCK@
+  "boot-source": {
+    "kernel_image_path": "@KERNEL@",
+    "boot_args": "console=ttyS0 @BOOT_EXTRA@reboot=k panic=1 pci=off root=/dev/vda rw init=/sbin/vm-init"
+  },
+  "drives": [
+    {
+      "drive_id": "rootfs",
+      "path_on_host": "@ROOTFS@",
+      "is_root_device": true,
+      "is_read_only": false
+    },
+    {
+      "drive_id": "config",
+      "path_on_host": "@CONFIG_DISK@",
+      "is_root_device": false,
+      "is_read_only": false
+    },
+    {
+      "drive_id": "meta",
+      "path_on_host": "@META_DISK@",
+      "is_root_device": false,
+      "is_read_only": true
+    }
+  ],
+  "network-interfaces": [
+    {
+      "iface_id": "eth0",
+      "host_dev_name": "@TAP_DEV@",
+      "guest_mac": "@GUEST_MAC@"
+    }
+  ],
+  "machine-config": {
+    "vcpu_count": @VCPUS@,
+    "mem_size_mib": @MEM_MIB@
+  }
+}
