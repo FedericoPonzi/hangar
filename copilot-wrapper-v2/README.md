@@ -90,3 +90,10 @@ alias copilot-vm='/abs/path/to/copilot-wrapper-v2/run.sh'
 To update a component, delete its output and re-run (e.g. `rm rootfs.ext4`, or
 `rm firecracker vmlinux`). Tear down host setup with `sudo ./teardown-net.sh` and
 `sudo ./teardown-nfs.sh`.
+
+## Godot (optional)
+
+To give the in-VM Copilot full [Godot](https://godotengine.org/) MCP tools
+(launch editor, run scenes, read errors, edit scenes), see
+[`godot/README.md`](godot/README.md): run `./godot/install-mcp.sh` once, then
+`./godot/start-mcp.sh` on the host while you use `run.sh`.
