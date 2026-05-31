@@ -119,15 +119,14 @@ Use Copilot CLI with Godot projects via the [Godot MCP server](https://github.co
 See [`godot/README.md`](godot/README.md) for full setup instructions. Quick version:
 
 ```bash
-# Host: install and start MCP server
+# One-time: install MCP deps and register the godot server with Copilot
 ./godot/install-mcp.sh
-./godot/start-mcp.sh /opt/godot/godot
 
-# Host: copy MCP config so Copilot can find it
-cp godot/mcp-config.json ~/dev/copilot_config/mcp-config.json
+# Start the MCP server on the host (leave running)
+./godot/start-mcp.sh    # defaults to /opt/godot/godot
 
-# Host: run Copilot with your Godot project
-./run.sh ~/dev/my-project
+# Run Copilot with your Godot project
+./run.sh ~/dev/my-godot-project
 ```
 
 ## Troubleshooting
@@ -143,5 +142,7 @@ The entrypoint handles UID/GID collisions gracefully. If you still have issues, 
 
 **Clipboard copy does nothing**
 Rebuild the image after pulling changes with `./build.sh`.
+
+Copilot CLI bundles a native clipboard addon (`@teddyzhu/clipboard`) that talks to X11/Wayland directly. The image replaces that addon with a small JS shim so writes are forwarded to the host through the safe bridge FIFO instead. If copy stops working after a Copilot CLI upgrade, rebuild the image so the shim is reapplied.
 
 The bridge uses a single shared host listener that automatically exits when all containers stop. It only works if the host has a clipboard utility available: `wl-copy` on Wayland, `xclip` on X11, or `pbcopy` on macOS. If you're in a headless or remote shell, use your terminal's normal copy shortcut instead.

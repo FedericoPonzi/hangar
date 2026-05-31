@@ -38,6 +38,14 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 ARG COPILOT_VERSION=latest
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
+# Copilot CLI >=1.0.41 uses a native Rust clipboard addon
+# (@teddyzhu/clipboard) instead of shelling out to wl-copy/xclip/xsel.
+# That bypasses the container's safe clipboard proxy, so we replace the
+# addon's entrypoint with a JS shim that routes writes through the host
+# bridge FIFO and returns empty results for reads.
+COPY --chmod=644 clipboard/teddyzhu-shim.js \
+  /usr/local/lib/node_modules/@github/copilot/clipboard/node_modules/@teddyzhu/clipboard/index.js
+
 RUN userdel -r node 2>/dev/null || true \
   && groupdel node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
