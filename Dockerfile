@@ -4,7 +4,6 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl gpg git gosu ca-certificates \
-    xclip xsel wl-clipboard \
     gcc g++ make libc6-dev linux-libc-dev libclang-dev pkg-config \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
@@ -38,14 +37,6 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 ARG COPILOT_VERSION=latest
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
-# Copilot CLI >=1.0.41 uses a native Rust clipboard addon
-# (@teddyzhu/clipboard) instead of shelling out to wl-copy/xclip/xsel.
-# That bypasses the container's safe clipboard proxy, so we replace the
-# addon's entrypoint with a JS shim that routes writes through the host
-# bridge FIFO and returns empty results for reads.
-COPY --chmod=644 clipboard/teddyzhu-shim.js \
-  /usr/local/lib/node_modules/@github/copilot/clipboard/node_modules/@teddyzhu/clipboard/index.js
-
 RUN userdel -r node 2>/dev/null || true \
   && groupdel node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
@@ -54,12 +45,7 @@ RUN userdel -r node 2>/dev/null || true \
 
 WORKDIR /work
 
-COPY --chmod=755 clipboard/container-clipboard-proxy.sh /usr/local/bin/copilot-clipboard-proxy.sh
 COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/xclip \
-  && ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/xsel \
-  && ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/wl-copy \
-  && ln -sf /usr/local/bin/copilot-clipboard-proxy.sh /usr/local/bin/wl-paste
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["copilot", "--banner"]

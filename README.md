@@ -7,7 +7,6 @@ A containerized [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/
 - **Node.js 20** (slim) with `@github/copilot` installed globally
 - **GitHub CLI** (`gh`) for authentication
 - **Git** for version control
-- **Clipboard bridge support** for safer copy-out from the container
 - Runs as a **non-root user** with UID/GID mapped to your host user, so files created in mounted directories have correct ownership
 
 ## Quick Start
@@ -74,8 +73,6 @@ copilot-wrapper ~/my-project           # uses specific directory
 
 On startup, the entrypoint remaps the container user's UID/GID to match yours (`id -u` / `id -g`), so all files written to mounted volumes have correct ownership on the host.
 
-`run.sh` also starts or reuses a shared one-way clipboard bridge on the host when clipboard support is available, so Copilot can copy text out without direct clipboard read access. The bridge automatically exits when all containers stop.
-
 ## Configuration
 
 ### Environment Variables
@@ -94,9 +91,6 @@ COPILOT_VERSION=1.0.5 ./build.sh
 # Use custom config directory
 HOST_COPILOT_HOME=~/my-copilot-config \
   ./run.sh ~/project
-
-# Clipboard copy uses the built-in safe bridge automatically
-./run.sh ~/project
 
 # Pass extra commands
 ./run.sh ~/project bash   # drop into a shell
@@ -139,10 +133,3 @@ The Copilot CLI stores tokens in `~/.copilot/config.json`. Verify `HOST_COPILOT_
 
 **Container user conflicts**
 The entrypoint handles UID/GID collisions gracefully. If you still have issues, check `docker run` isn't overriding the entrypoint.
-
-**Clipboard copy does nothing**
-Rebuild the image after pulling changes with `./build.sh`.
-
-Copilot CLI bundles a native clipboard addon (`@teddyzhu/clipboard`) that talks to X11/Wayland directly. The image replaces that addon with a small JS shim so writes are forwarded to the host through the safe bridge FIFO instead. If copy stops working after a Copilot CLI upgrade, rebuild the image so the shim is reapplied.
-
-The bridge uses a single shared host listener that automatically exits when all containers stop. It only works if the host has a clipboard utility available: `wl-copy` on Wayland, `xclip` on X11, or `pbcopy` on macOS. If you're in a headless or remote shell, use your terminal's normal copy shortcut instead.
