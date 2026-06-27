@@ -73,6 +73,35 @@ copilot-wrapper ~/my-project           # uses specific directory
 
 On startup, the entrypoint remaps the container user's UID/GID to match yours (`id -u` / `id -g`), so all files written to mounted volumes have correct ownership on the host.
 
+## Clipboard (copy to host clipboard)
+
+Copying from Copilot to your **host** clipboard works by forwarding your host display
+into the container. Copilot CLI's clipboard backend is native and connects to an X11
+(or XWayland) display server; a bare container has none, so the copy silently fails.
+
+On Linux, `run.sh` automatically forwards the X11 display when `DISPLAY` is set:
+
+- mounts the X11 socket (`/tmp/.X11-unix`) and passes `DISPLAY`, and
+- generates a hostname-independent `Xauthority` cookie (via `xauth`) so the X server
+  accepts connections from inside the container.
+
+This works on both pure X11 sessions and Wayland sessions that run **XWayland** (the
+default on Ubuntu GNOME — `DISPLAY` is set to e.g. `:0`). The X11 clipboard is bridged to
+the Wayland clipboard by your compositor, so the copied text lands in your normal clipboard.
+
+Requirements / notes:
+
+- `xauth` must be installed on the host (it usually is: `sudo apt install xauth`). If it's
+  missing, run `xhost +local:` on the host once per session as a fallback.
+- Terminals that natively honor the [OSC 52 escape sequence](https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/doc/ControlSequences.md#osc-52)
+  (iTerm2, WezTerm, kitty, Ghostty, Alacritty, Windows Terminal, …) also work without
+  display forwarding, since Copilot emits OSC 52 too. Note that **GNOME VTE terminals
+  (GNOME Terminal, Terminator, Tilix) do not honor OSC 52** — display forwarding is what
+  makes copy work there.
+
+This covers copy **out** of Copilot. Pasting host-copied text **into** Copilot uses your
+terminal's normal paste (e.g. <kbd>Ctrl/Cmd+Shift+V</kbd>) and needs no special setup.
+
 ## Configuration
 
 ### Environment Variables
@@ -133,3 +162,6 @@ The Copilot CLI stores tokens in `~/.copilot/config.json`. Verify `HOST_COPILOT_
 
 **Container user conflicts**
 The entrypoint handles UID/GID collisions gracefully. If you still have issues, check `docker run` isn't overriding the entrypoint.
+
+**Copy to clipboard does nothing**
+Copy-out forwards your X11/XWayland display into the container (handled by `run.sh`). Make sure `DISPLAY` is set on the host and `xauth` is installed (`sudo apt install xauth`); if `xauth` is missing, run `xhost +local:` once. See [Clipboard](#clipboard-copy-to-host-clipboard).
