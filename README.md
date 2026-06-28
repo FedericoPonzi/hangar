@@ -75,29 +75,38 @@ On startup, the entrypoint remaps the container user's UID/GID to match yours (`
 
 ## Clipboard (copy to host clipboard)
 
-Copying from Copilot to your **host** clipboard works by forwarding your host display
-into the container. Copilot CLI's clipboard backend is native and connects to an X11
-(or XWayland) display server; a bare container has none, so the copy silently fails.
+Copying from Copilot to your **host** clipboard works through a small **clipboard bridge**.
+Copilot CLI's clipboard backend needs an X11/Wayland display, which a container doesn't
+have. Rather than expose your display to the container (which would also let it read the
+clipboard, snoop keystrokes, and screenshot), the wrapper opens only a one-way
+"set clipboard text" channel:
 
-On Linux, `run.sh` automatically forwards the X11 display when `DISPLAY` is set:
+```
+copilot (container)  ──spawn──>  xclip shim  ──unix socket──>  host bridge  ──>  wl-copy
+```
 
-- mounts the X11 socket (`/tmp/.X11-unix`) and passes `DISPLAY`, and
-- generates a hostname-independent `Xauthority` cookie (via `xauth`) so the X server
-  accepts connections from inside the container.
+- A tiny `xclip` shim ([`clip-shim`](clip-shim)) is mounted into the container. Copilot
+  invokes it to copy; it forwards the text over a bind-mounted unix socket. The container
+  gets **no display access** — the socket can only set the clipboard, nothing else.
+- A host-side daemon ([`clip-bridge.py`](clip-bridge.py)) listens on that socket and pipes
+  whatever it receives into your real clipboard tool (`wl-copy`, falling back to
+  `xclip`/`xsel`).
 
-This works on both pure X11 sessions and Wayland sessions that run **XWayland** (the
-default on Ubuntu GNOME — `DISPLAY` is set to e.g. `:0`). The X11 clipboard is bridged to
-the Wayland clipboard by your compositor, so the copied text lands in your normal clipboard.
+`run.sh` starts the bridge automatically on first use and **reuses** it afterwards (a
+per-user daemon guarded by an `flock`; it forks per connection, so multiple
+`copilot-wrapper` instances copying at once all work). It is **shut down automatically
+once the last `copilot-wrapper` exits**. No systemd unit, no manual setup.
 
 Requirements / notes:
 
-- `xauth` must be installed on the host (it usually is: `sudo apt install xauth`). If it's
-  missing, run `xhost +local:` on the host once per session as a fallback.
+- A host clipboard tool is required. On Wayland install **wl-clipboard**
+  (`sudo apt install wl-clipboard`); on X11 `xclip` or `xsel` works. If none is found,
+  `run.sh` prints a hint and copy is simply disabled (nothing else breaks).
+- The bridge listens on a `0600` socket in `$XDG_RUNTIME_DIR` (your user only).
 - Terminals that natively honor the [OSC 52 escape sequence](https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/doc/ControlSequences.md#osc-52)
-  (iTerm2, WezTerm, kitty, Ghostty, Alacritty, Windows Terminal, …) also work without
-  display forwarding, since Copilot emits OSC 52 too. Note that **GNOME VTE terminals
-  (GNOME Terminal, Terminator, Tilix) do not honor OSC 52** — display forwarding is what
-  makes copy work there.
+  (iTerm2, WezTerm, kitty, Ghostty, Alacritty, Windows Terminal, …) also copy without the
+  bridge, since Copilot emits OSC 52 too. **GNOME VTE terminals (GNOME Terminal, Terminator,
+  Tilix) ignore OSC 52**, which is why the bridge is the reliable path there.
 
 This covers copy **out** of Copilot. Pasting host-copied text **into** Copilot uses your
 terminal's normal paste (e.g. <kbd>Ctrl/Cmd+Shift+V</kbd>) and needs no special setup.
@@ -133,6 +142,8 @@ HOST_COPILOT_HOME=~/my-copilot-config \
 | `entrypoint.sh` | UID/GID remapping, then drops to non-root user  |
 | `build.sh` | `docker build` wrapper |
 | `run.sh` | `docker run` wrapper with proper mounts |
+| `clip-bridge.py` | Host-side clipboard bridge daemon (started by `run.sh`) |
+| `clip-shim` | In-container `xclip` replacement that forwards copies to the bridge |
 | `docker.sh` | Optional: installs Docker Engine on Ubuntu |
 
 ## Godot Integration
@@ -164,4 +175,6 @@ The Copilot CLI stores tokens in `~/.copilot/config.json`. Verify `HOST_COPILOT_
 The entrypoint handles UID/GID collisions gracefully. If you still have issues, check `docker run` isn't overriding the entrypoint.
 
 **Copy to clipboard does nothing**
-Copy-out forwards your X11/XWayland display into the container (handled by `run.sh`). Make sure `DISPLAY` is set on the host and `xauth` is installed (`sudo apt install xauth`); if `xauth` is missing, run `xhost +local:` once. See [Clipboard](#clipboard-copy-to-host-clipboard).
+Copy-out uses a host-side clipboard bridge (started automatically by `run.sh`). Make sure a
+host clipboard tool is installed — on Wayland: `sudo apt install wl-clipboard`; on X11:
+`xclip` or `xsel`. See [Clipboard](#clipboard-copy-to-host-clipboard).

@@ -21,37 +21,76 @@ DOCKER_ARGS=(
   -w "/work/${WORKDIR_NAME}"
 )
 
-# Clipboard support: forward the host X11 (or XWayland) display so Copilot's
-# native clipboard backend can write to the real system clipboard. Most terminals
-# do not honor the OSC 52 escape sequence, so display forwarding is the reliable path.
-XAUTH_FILE=""
-cleanup() { [ -n "${XAUTH_FILE}" ] && rm -f "${XAUTH_FILE}"; }
-trap cleanup EXIT
+# Clipboard support: instead of exposing the host display to the container, run a
+# tiny host-side bridge that only sets the system clipboard. The container forwards
+# copied text to it over a mounted unix socket (one-way: it can set the clipboard,
+# but cannot read it, snoop input, or touch the display server).
+CLIP_RUN_DIR="${XDG_RUNTIME_DIR:-/tmp/copilot-clip-$(id -u)}"
+mkdir -p "${CLIP_RUN_DIR}" 2>/dev/null || true
+CLIP_SOCK="${CLIP_RUN_DIR}/copilot-clip.sock"
+CLIP_PID="${CLIP_RUN_DIR}/copilot-clip.pid"
+CLIP_LOCK="${CLIP_RUN_DIR}/copilot-clip.lock"
+CLIP_INST_DIR="${CLIP_RUN_DIR}/copilot-clip.instances"
 
-if [ -n "${DISPLAY:-}" ] && [ -d /tmp/.X11-unix ]; then
-  DOCKER_ARGS+=(
-    -e DISPLAY="${DISPLAY}"
-    -v /tmp/.X11-unix:/tmp/.X11-unix:ro
-  )
-  # Build a hostname-independent ("wildcard") Xauthority cookie so the X server
-  # accepts connections from inside the container (which has a different hostname).
-  if command -v xauth >/dev/null 2>&1; then
-    XAUTH_FILE=$(mktemp /tmp/.copilot-xauth.XXXXXX)
-    if xauth nlist "${DISPLAY}" 2>/dev/null | sed -e 's/^..../ffff/' \
-        | xauth -f "${XAUTH_FILE}" nmerge - 2>/dev/null && [ -s "${XAUTH_FILE}" ]; then
-      chmod 644 "${XAUTH_FILE}"
-      DOCKER_ARGS+=(
-        -v "${XAUTH_FILE}":"${XAUTH_FILE}":ro
-        -e XAUTHORITY="${XAUTH_FILE}"
-      )
-    else
-      rm -f "${XAUTH_FILE}"; XAUTH_FILE=""
-      echo "run.sh: warning: could not build Xauthority cookie; clipboard may not work." >&2
-      echo "        Try running 'xhost +SI:localuser:$(id -un)' on the host, then retry." >&2
+# Stop the shared bridge once the last copilot-wrapper exits. A run.sh process
+# lives exactly as long as its (foreground) container, so we ref-count instances
+# by run.sh PID. Runs under the same flock as startup, so a concurrent start
+# can't be torn down mid-flight (it re-registers and restarts as needed).
+clip_registered=0
+clip_stop_if_idle() {
+  [ "${clip_registered}" -eq 1 ] || return 0
+  (
+    flock 9
+    rm -f "${CLIP_INST_DIR}/$$"
+    for f in "${CLIP_INST_DIR}"/*; do
+      [ -e "${f}" ] || continue
+      kill -0 "$(basename "${f}")" 2>/dev/null || rm -f "${f}"
+    done
+    if [ -z "$(ls -A "${CLIP_INST_DIR}" 2>/dev/null)" ]; then
+      [ -f "${CLIP_PID}" ] && kill "$(cat "${CLIP_PID}" 2>/dev/null)" 2>/dev/null || true
+      rm -f "${CLIP_PID}" "${CLIP_SOCK}"
     fi
+  ) 9>"${CLIP_LOCK}"
+}
+
+if command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 \
+    || command -v xsel >/dev/null 2>&1; then
+  # Start the bridge once and reuse it across instances, and register this
+  # instance. The flock serializes concurrent launches and shutdowns.
+  (
+    flock 9
+    mkdir -p "${CLIP_INST_DIR}"
+    touch "${CLIP_INST_DIR}/$$"
+    if ! { [ -f "${CLIP_PID}" ] && kill -0 "$(cat "${CLIP_PID}" 2>/dev/null)" 2>/dev/null; }; then
+      # 9>&- closes the inherited flock fd in the daemon, otherwise the long-lived
+      # daemon would hold the lock forever and hang every future run.sh.
+      setsid "${SCRIPT_DIR}/clip-bridge.py" "${CLIP_SOCK}" >/dev/null 2>&1 9>&- &
+      echo $! > "${CLIP_PID}"
+    fi
+  ) 9>"${CLIP_LOCK}"
+  clip_registered=1
+  trap clip_stop_if_idle EXIT
+
+  # Wait briefly for the daemon to create the socket before mounting it, so the
+  # first run doesn't bind-mount a not-yet-existent path.
+  for _ in $(seq 1 40); do
+    [ -S "${CLIP_SOCK}" ] && break
+    sleep 0.05
+  done
+
+  if [ -S "${CLIP_SOCK}" ]; then
+    DOCKER_ARGS+=(
+      -e DISPLAY=:0
+      -e COPILOT_CLIP_SOCK=/run/copilot-clip.sock
+      -v "${CLIP_SOCK}":/run/copilot-clip.sock
+      -v "${SCRIPT_DIR}/clip-shim":/usr/local/bin/xclip:ro
+    )
   else
-    echo "run.sh: note: 'xauth' not found on host; clipboard may need 'xhost +local:' to work." >&2
+    echo "run.sh: warning: clipboard bridge socket not ready; copy disabled this run." >&2
   fi
+else
+  echo "run.sh: note: no host clipboard tool found; copy-to-clipboard is disabled." >&2
+  echo "        Install one to enable it, e.g.: sudo apt install wl-clipboard" >&2
 fi
 
 docker run "${DOCKER_ARGS[@]}" "${IMAGE}" "$@"
