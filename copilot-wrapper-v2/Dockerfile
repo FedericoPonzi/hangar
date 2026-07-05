@@ -11,7 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # netbase   -> /etc/protocols + /etc/services; without it mount.nfs fails with
 #              "Failed to find 'tcp' protocol" (getprotobyname can't resolve tcp)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl gpg git gosu ca-certificates netbase \
+    curl gpg git gosu ca-certificates netbase sudo \
     iproute2 iputils-ping procps busybox util-linux rsync nfs-common \
     gcc g++ make libc6-dev linux-libc-dev libclang-dev pkg-config \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -61,6 +61,14 @@ RUN userdel -r node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
   && mkdir -p /home/appuser/.copilot \
   && chown -R 1000:1000 /home/appuser
+
+# Allow Copilot (running as the non-root appuser) to install packages on demand.
+# Least-privilege: passwordless sudo is restricted to apt/apt-get only. This file
+# is baked into the exported rootfs by build.sh.
+RUN printf '%s\n' 'appuser ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt' \
+      > /etc/sudoers.d/appuser-apt \
+  && chmod 0440 /etc/sudoers.d/appuser-apt \
+  && visudo -cf /etc/sudoers.d/appuser-apt
 
 # Guest init (PID1 inside the microVM). build.sh also copies this into the
 # exported rootfs, but baking it in keeps the image self-describing.

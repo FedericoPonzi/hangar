@@ -3,7 +3,7 @@ FROM node:20-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl gpg git gosu ca-certificates \
+    curl gpg git gosu ca-certificates sudo \
     gcc g++ make libc6-dev linux-libc-dev libclang-dev pkg-config \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \
@@ -42,6 +42,13 @@ RUN userdel -r node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
   && mkdir -p /home/appuser/.copilot \
   && chown -R 1000:1000 /home/appuser
+
+# Allow Copilot (running as the non-root appuser) to install packages on demand.
+# Least-privilege: passwordless sudo is restricted to apt/apt-get only.
+RUN printf '%s\n' 'appuser ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt' \
+      > /etc/sudoers.d/appuser-apt \
+  && chmod 0440 /etc/sudoers.d/appuser-apt \
+  && visudo -cf /etc/sudoers.d/appuser-apt
 
 WORKDIR /work
 

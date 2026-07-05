@@ -8,6 +8,7 @@ A containerized [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/
 - **GitHub CLI** (`gh`) for authentication
 - **Git** for version control
 - Runs as a **non-root user** with UID/GID mapped to your host user, so files created in mounted directories have correct ownership
+- Copilot can install extra packages on demand with **passwordless `sudo` restricted to `apt`/`apt-get`** (e.g. `sudo apt-get update && sudo apt-get install -y <pkg>`). These installs are ephemeral and are lost when the container is removed.
 
 ## Quick Start
 

@@ -29,6 +29,11 @@ Linux + KVM only (Firecracker needs `/dev/kvm`).
   pass, only to that VM's IP**, then unexports on exit — nothing else is shared.
 - `run.sh` boots one microVM per run, runs Copilot on the console, and reboots the
   guest on exit (which makes Firecracker exit and hands your terminal back).
+- Inside the VM, Copilot can install extra packages on demand with **passwordless
+  `sudo` restricted to `apt`/`apt-get`** (`sudo apt-get update && sudo apt-get
+  install -y <pkg>`). These installs live only in the running VM and are gone once
+  it powers off — bake anything permanent into the rootfs via the `Dockerfile` +
+  `./build.sh`.
 
 All host changes (bridge/tap/NAT, NFS, iptables, IP forwarding) are kernel-runtime
 or `/run` only, so a **reboot clears everything** and the next run re-provisions.
