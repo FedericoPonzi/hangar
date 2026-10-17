@@ -2,6 +2,8 @@
 # vm-init — PID1 inside the Firecracker microVM.
 #
 # Responsibilities:
+#   0. Make the root writable: overlay the shared read-only rootfs (vda) with the
+#      per-run scratch disk (vde), pivot into the overlay and re-exec there.
 #   1. Mount the kernel virtual filesystems (proc/sys/dev/pts).
 #   2. Mount the per-run metadata disk and read project name + network + command.
 #   3. Mount the persistent Copilot config disk (/home/appuser/.copilot).
@@ -34,6 +36,31 @@ log() { echo "[vm-init] $*" >"${CONSOLE}" 2>/dev/null || echo "[vm-init] $*"; }
 # `log` so they're still visible even in quiet mode.
 QUIET=""
 vlog() { [ -n "${QUIET}" ] && return 0; log "$@"; }
+
+# 0. Writable root overlay -------------------------------------------------
+# The kernel mounted the shared rootfs read-only and devtmpfs on /dev. Writes land
+# on the scratch disk and are discarded with it when the VM exits.
+if [ -z "${VM_INIT_OVERLAY:-}" ]; then
+  if mount --make-rprivate / \
+     && mount -t tmpfs -o mode=0755 tmpfs /run \
+     && mkdir -p /run/scratch /run/newroot \
+     && mount -t ext4 /dev/vde /run/scratch \
+     && mkdir -p /run/scratch/upper /run/scratch/work \
+     && mount -t overlay overlay \
+          -o lowerdir=/,upperdir=/run/scratch/upper,workdir=/run/scratch/work /run/newroot \
+     && mkdir -p /run/newroot/oldroot \
+     && cd /run/newroot && pivot_root . oldroot; then
+    export VM_INIT_OVERLAY=1
+    exec chroot . /sbin/vm-init
+  fi
+  log "FATAL: could not overlay the read-only rootfs with the scratch disk (/dev/vde)"
+  printf '1\n' | dd of=/dev/vdd conv=fsync status=none 2>/dev/null
+  busybox reboot -f
+  exec sleep infinity
+fi
+unset VM_INIT_OVERLAY
+# The overlay keeps its own references to the layers; hide the old root.
+umount -l /oldroot 2>/dev/null && rmdir /oldroot 2>/dev/null
 
 # 1. Kernel virtual filesystems --------------------------------------------
 mount -t proc     proc /proc            2>/dev/null

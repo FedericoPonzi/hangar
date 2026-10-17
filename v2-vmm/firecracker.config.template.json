@@ -1,14 +1,14 @@
 {
   "boot-source": {
     "kernel_image_path": "@KERNEL@",
-    "boot_args": "console=ttyS0 @BOOT_EXTRA@reboot=k panic=1 pci=off root=/dev/vda rw init=/sbin/vm-init"
+    "boot_args": "console=ttyS0 @BOOT_EXTRA@reboot=k panic=1 pci=off root=/dev/vda ro init=/sbin/vm-init"
   },
   "drives": [
     {
       "drive_id": "rootfs",
       "path_on_host": "@ROOTFS@",
       "is_root_device": true,
-      "is_read_only": false
+      "is_read_only": true
     },
     {
       "drive_id": "config",
@@ -25,6 +25,12 @@
     {
       "drive_id": "status",
       "path_on_host": "@STATUS_DISK@",
+      "is_root_device": false,
+      "is_read_only": false
+    },
+    {
+      "drive_id": "scratch",
+      "path_on_host": "@SCRATCH_DISK@",
       "is_root_device": false,
       "is_read_only": false
     }

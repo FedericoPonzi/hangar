@@ -138,6 +138,7 @@ class HostSmokeTests(unittest.TestCase):
             VCPUS=str(vcpus),
             QUIET="1",
         )
+        rootfs_before = (VMM_DIR / "rootfs.ext4").stat()
         stdout_path = root / "stdout.log"
         stderr_path = root / "stderr.log"
         passed = False
@@ -152,6 +153,8 @@ class HostSmokeTests(unittest.TestCase):
                         "-c",
                         (RESIZE_SCRIPT if resize else "")
                         + "printf 'mounted\\n' > smoke-ok; "
+                        "stat -f -c %T / > root-fstype; "
+                        "echo rw > /var/tmp/root-write && cat /var/tmp/root-write > root-write; "
                         "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
                         "printf '%s\\0' \"$@\" > argv-out; "
                         f"exit {guest_status}",
@@ -210,6 +213,14 @@ class HostSmokeTests(unittest.TestCase):
                 self.assertEqual(process.returncode, guest_status, output)
                 self.assertNotIn("Running Firecracker", stdout_path.read_text())
                 self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
+                # Writable root = overlay on the scratch disk; the shared image is untouched.
+                self.assertEqual((project / "root-fstype").read_text(), "overlayfs\n")
+                self.assertEqual((project / "root-write").read_text(), "rw\n")
+                rootfs_after = (VMM_DIR / "rootfs.ext4").stat()
+                self.assertEqual(
+                    (rootfs_after.st_ino, rootfs_after.st_mtime_ns),
+                    (rootfs_before.st_ino, rootfs_before.st_mtime_ns),
+                )
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
                 self.assertEqual((project / "argv-out").read_bytes(), expected)

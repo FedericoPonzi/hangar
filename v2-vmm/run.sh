@@ -20,7 +20,7 @@
 # small disk image, copied in on start and merged back on exit.
 #
 # Concurrency: run as many instances as the tap pool allows (default 8). Each gets
-# its own rootfs copy, tap + guest IP, and per-VM NFS export. NFS makes shared
+# its own scratch disk (over the shared read-only rootfs), tap + guest IP, and per-VM NFS export. NFS makes shared
 # project access safe (it's a real shared filesystem).
 #
 # run.sh uses `sudo` for the per-project NFS export/unexport (it prompts once, up
@@ -44,6 +44,9 @@ GUEST_CIDR=${GUEST_CIDR:-24}
 NFS_SERVER=${NFS_SERVER:-${GATEWAY_IP}}   # host bridge IP serves NFS
 VCPUS=${VCPUS:-2}
 MEM_MIB=${MEM_MIB:-2048}
+# Guest-writable space on top of the shared read-only rootfs (sparse: the host only
+# pays for what the guest actually writes; discarded when the VM exits).
+SCRATCH_MB=${SCRATCH_MB:-8192}
 COPILOT_DNS=${COPILOT_DNS:-8.8.8.8}
 
 # QUIET (default ON; set QUIET=0 to opt out) -> suppress kernel boot/shutdown spam
@@ -104,7 +107,7 @@ RUN_DIR=$(mktemp -d "${RUN_BASE}/run.XXXXXX")
 # precondition, slot claim or export below would otherwise leak them). Superseded
 # by the full cleanup() trap once the NFS export is live.
 trap 'rm -rf "${RUN_DIR}"; rm -f "${STARTING_MARKER}"' EXIT
-INSTANCE_ROOTFS="${RUN_DIR}/rootfs.ext4"
+SCRATCH_DISK="${RUN_DIR}/scratch.ext4"
 CONFIG_DISK="${RUN_DIR}/config.ext4"
 META_DISK="${RUN_DIR}/meta.ext4"
 # Raw (no filesystem) drive the guest writes the command's exit status to.
@@ -116,6 +119,11 @@ FC_ERR="${RUN_DIR}/firecracker.stderr"
 die() { echo "Error: $*" >&2; exit 1; }
 # Informational chatter — silenced by QUIET=1 (errors/warnings use echo/die directly).
 say() { [ -n "${QUIET:-}" ] && return 0; echo "$@"; }
+case "${SCRATCH_MB}" in
+  ''|*[!0-9]*) SCRATCH_MB=0 ;;
+  *) SCRATCH_MB=$(( 10#${SCRATCH_MB} )) ;;
+esac
+[ "${SCRATCH_MB}" -gt 0 ] || die "SCRATCH_MB must be a positive number of MiB."
 
 # --- Single-command setup: auto-provision anything that's missing ----------
 # Goal: `./run.sh .` Just Works from a fresh checkout. Each step below is skipped
@@ -380,14 +388,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- Per-instance rootfs copy ----------------------------------------------
-# Each VM boots its own writable rootfs so concurrent VMs never share a rw root.
-# --reflink=auto is instant + space-free on CoW filesystems (btrfs/xfs). On ext4
-# (no reflink) this is a FULL copy of the whole rootfs image, so each concurrent
-# slot costs another rootfs-sized file and a burst of I/O — put SCRIPT_DIR on a
-# CoW filesystem if you run many VMs at once.
-say "==> Preparing instance rootfs (slot ${TAP_INDEX}, ${GUEST_IP})"
-cp --reflink=auto "${ROOTFS}" "${INSTANCE_ROOTFS}"
+# --- Per-instance scratch disk ---------------------------------------------
+# Every VM boots the SHARED rootfs.ext4 read-only (no per-run copy) and vm-init.sh
+# overlays it with this fresh, sparse, journal-less scratch disk, so guest writes
+# (apt installs, /tmp, ...) never touch the shared image and vanish on exit.
+# A rebuild renames a new rootfs.ext4 into place; running VMs keep the old inode.
+say "==> Preparing instance scratch disk (slot ${TAP_INDEX}, ${GUEST_IP})"
+truncate -s "${SCRATCH_MB}M" "${SCRATCH_DISK}"
+mkfs.ext4 -F -q -O ^has_journal "${SCRATCH_DISK}"
 
 # --- Copilot config: copy the host directory IN ----------------------------
 # Lock against a concurrent VM's merge-back (cleanup() rsyncs into CONFIG_DIR
@@ -463,7 +471,8 @@ truncate -s 4K "${STATUS_DISK}"
 # path or value containing any of them can't corrupt the generated JSON.
 sed_rep() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 sed -e "s|@KERNEL@|$(sed_rep "${KERNEL}")|g" \
-    -e "s|@ROOTFS@|$(sed_rep "${INSTANCE_ROOTFS}")|g" \
+    -e "s|@ROOTFS@|$(sed_rep "${ROOTFS}")|g" \
+    -e "s|@SCRATCH_DISK@|$(sed_rep "${SCRATCH_DISK}")|g" \
     -e "s|@CONFIG_DISK@|$(sed_rep "${CONFIG_DISK}")|g" \
     -e "s|@META_DISK@|$(sed_rep "${META_DISK}")|g" \
     -e "s|@STATUS_DISK@|$(sed_rep "${STATUS_DISK}")|g" \

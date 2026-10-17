@@ -82,6 +82,7 @@ esac
         self.write_command(
             self.bin / "mkfs.ext4",
             """
+[ -z "${TEST_MKFS_LOG:-}" ] || printf '%s\\n' "$*" >> "$TEST_MKFS_LOG"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-d" ] && [ -f "$2/cmd" ]; then cp "$2/cmd" "$TEST_META_CMD"; fi
   shift
@@ -106,6 +107,10 @@ done
 if [ "$level" = info ]; then
   if [ -n "$log_path" ]; then echo "Running Firecracker vTEST" >> "$log_path"
   else echo "Running Firecracker vTEST"; fi
+fi
+if [ -n "${TEST_FC_CONFIG_OUT:-}" ]; then
+  cp "$config" "$TEST_FC_CONFIG_OUT"
+  for f in "$(dirname "$config")"/*; do stat -c '%n %s' "$f"; done > "$TEST_FC_CONFIG_OUT.files"
 fi
 [ -z "$TEST_FC_LOG" ] || printf '%s\\n' "$TEST_FC_LOG" >&2
 status_disk=$(sed -n 's/.*"path_on_host": "\\(.*status\\.img\\)".*/\\1/p' "$config")

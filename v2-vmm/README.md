@@ -36,6 +36,10 @@ Both versions use Docker for image builds. If needed, an optional
   `run.sh` forwards each resize over Firecracker's vsock to a small agent that
   `vm-init.sh` starts in the guest. This needs `python3` on the host; without it
   the guest keeps the size it booted with.
+- Every VM boots the same `rootfs.ext4` **read-only** (no per-run copy, so launch
+  cost doesn't grow with the image). `vm-init.sh` overlays it with a fresh, sparse
+  per-run scratch disk (`SCRATCH_MB`), so guest writes never touch the shared
+  image and are discarded when the VM exits.
 - Inside the VM, Copilot can install extra packages on demand with **passwordless
   `sudo` restricted to `apt`/`apt-get`** (`sudo apt-get update && sudo apt-get
   install -y <pkg>`). These installs live only in the running VM and are gone once
@@ -106,6 +110,7 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 | `ROOTFS_SIZE_MB` | `6144` | Rootfs image size (build time). |
 | `HOST_COPILOT_DIR` | `~/dev/copilot_config` | Host dir holding Copilot auth/config. |
 | `VCPUS` / `MEM_MIB` | `2` / `2048` | Guest CPU / memory. |
+| `SCRATCH_MB` | `8192` | Guest-writable space on top of the read-only rootfs (sparse; discarded on exit). |
 | `TAP_POOL_SIZE` | `8` | Max concurrent VMs (must match `setup-net.sh`). |
 | `QUIET` | `1` | Hide kernel/Firecracker boot spam (`QUIET=0` for verbose). |
 | `CONFIG_READONLY` | off | Set to `1` to skip writing Copilot state back when the config dir was already non-empty (auth/login commands and first login still persist). |
@@ -168,6 +173,7 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 ```
 
 Expected: all four tests pass. One boots a VM, writes a marker through the NFS share,
+checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
 checks that a file written to `~/.copilot` in the guest is merged back into the
 temporary host config, checks that tricky guest arguments (newlines, empty
 strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
@@ -181,7 +187,7 @@ nonzero. If `vm-init.sh`, `Dockerfile` or `winsize.py` changed since your last b
 Each test uses a temporary project/config and an isolated launcher directory,
 shares the real slot locks, and still performs normal per-run sudo NFS
 export/unexport. Real credentials and working projects are not used; shared
-networking/NFS remains up. Allow space for one per-instance rootfs copy.
+networking/NFS remains up.
 
 Each launch has a bounded wait. On timeout the test attempts to stop only its
 own instance. On failure, logs and temporary artifacts are retained and the test
