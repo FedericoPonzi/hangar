@@ -124,6 +124,7 @@ class HostSmokeTests(unittest.TestCase):
         project.mkdir()
         config = root / "config"
         config.mkdir()
+        (config / "smoke-delete").write_text("logout me\n")
         (config / "config.json").write_text("{}\n")
         # Isolate lifecycle files while sharing the launcher's real slot locks.
         locks = VMM_DIR / "run" / "locks"
@@ -178,6 +179,7 @@ class HostSmokeTests(unittest.TestCase):
                         "stat -f -c %T / > root-fstype; "
                         "echo rw > /var/tmp/root-write && cat /var/tmp/root-write > root-write; "
                         "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
+                        "rm \"$HOME/.copilot/smoke-delete\"; "
                         "printf 'clip ✓' | xclip -selection clipboard; "
                         "printf '%s\\0' \"$@\" > argv-out; "
                         f"exit {guest_status}",
@@ -245,6 +247,7 @@ class HostSmokeTests(unittest.TestCase):
                     (rootfs_before.st_ino, rootfs_before.st_mtime_ns),
                 )
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
+                self.assertFalse((config / "smoke-delete").exists())
                 deadline = time.monotonic() + 10
                 while not (project / "clip-out").exists() and time.monotonic() < deadline:
                     time.sleep(0.1)

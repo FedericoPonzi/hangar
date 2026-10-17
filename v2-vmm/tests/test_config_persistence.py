@@ -38,6 +38,57 @@ class ConfigPersistenceTests(LauncherFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_merged(True)
 
+    def test_guest_deletions_reach_host(self):
+        (self.config / "token.json").write_text("secret\n")
+        old = self.config / "session-state" / "old"
+        old.mkdir(parents=True)
+        (old / "events.jsonl").write_text("{}\n")
+        (self.config / "link").symlink_to("config.json")
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_merged(True)
+        self.assertFalse((self.config / "token.json").exists())
+        self.assertFalse(old.exists())
+        self.assertFalse((self.config / "link").is_symlink())
+
+    def test_deletion_keeps_host_changes_made_during_the_run(self):
+        (self.config / "token.json").write_text("old\n")
+        self.env["TEST_FC_HOOK"] = (
+            f"printf 'new token\\n' > '{self.config}/token.json'; "
+            f"printf 'other\\n' > '{self.config}/other-vm.json'"
+        )
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.config / "token.json").read_text(), "new token\n")
+        self.assertEqual((self.config / "other-vm.json").read_text(), "other\n")
+
+    def test_empty_guest_dump_deletes_nothing(self):
+        empty = self.root / "empty-guest"
+        empty.mkdir()
+        self.env["TEST_GUEST_CONFIG"] = str(empty)
+        (self.config / "token.json").write_text("secret\n")
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.config / "token.json").exists())
+        self.assertTrue((self.config / "config.json").exists())
+        self.assertIn("not propagating deletions", result.stderr)
+
+    def test_empty_config_and_empty_dump_is_quiet(self):
+        (self.config / "config.json").unlink()
+        empty = self.root / "empty-guest"
+        empty.mkdir()
+        self.env["TEST_GUEST_CONFIG"] = str(empty)
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("WARNING", result.stderr)
+
+    def test_readonly_skip_deletes_nothing(self):
+        self.env["CONFIG_READONLY"] = "1"
+        (self.config / "token.json").write_text("secret\n")
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.config / "token.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

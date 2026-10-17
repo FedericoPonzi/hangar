@@ -115,6 +115,7 @@ RUN_DIR=$(mktemp -d "${RUN_BASE}/run.XXXXXX")
 trap 'rm -rf "${RUN_DIR}"; rm -f "${STARTING_MARKER}"' EXIT
 SCRATCH_DISK="${RUN_DIR}/scratch.ext4"
 CONFIG_DISK="${RUN_DIR}/config.ext4"
+CONFIG_MANIFEST="${RUN_DIR}/config.manifest"
 META_DISK="${RUN_DIR}/meta.ext4"
 # Raw (no filesystem) drive the guest writes the command's exit status to.
 STATUS_DISK="${RUN_DIR}/status.img"
@@ -345,6 +346,30 @@ infra_teardown_if_idle() {
     && sudo -n exportfs -o "${NFS_EXPORT_OPTS}" "${GUEST_IP}:${STAGING}"
 ) || { kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null; nfs_unexport; die "failed to export project over NFS (is the NFS server running? try: sudo ./setup-nfs.sh)"; }
 
+# Apply deletions made inside the VM: a path the VM was given (CONFIG_MANIFEST) but
+# no longer has is removed from the host — but only if the host copy is unchanged
+# since launch, so another VM's newer write is never lost. Caller holds the lock.
+propagate_config_deletions() {
+  local guest=$1 path meta i dirs=()
+  [ -s "${CONFIG_MANIFEST}" ] || return 0
+  if [ -z "$(find "${guest}" -mindepth 1 -print -quit)" ]; then
+    echo "WARNING: the VM's config came back empty; not propagating deletions." >&2
+    return 0
+  fi
+  while IFS= read -r -d '' path && IFS= read -r -d '' meta; do
+    if [ -e "${guest}/${path}" ] || [ -L "${guest}/${path}" ]; then continue; fi
+    if [ "${meta##* }" = d ]; then
+      dirs+=("${path}")
+    elif [ "$(find "${CONFIG_DIR}/${path}" -maxdepth 0 -printf '%T@ %s %y' 2>/dev/null)" = "${meta}" ]; then
+      rm -f "${CONFIG_DIR}/${path}"
+    fi
+  done < "${CONFIG_MANIFEST}"
+  # Deepest first; rmdir keeps any directory that still holds something.
+  for (( i=${#dirs[@]}-1; i>=0; i-- )); do
+    rmdir "${CONFIG_DIR}/${dirs[i]}" 2>/dev/null || true
+  done
+}
+
 # From here on, ANY exit must tear the export/bind down and stop the keepalive.
 # (Also merges Copilot auth/config back out — but only once that disk exists.)
 cleanup() {
@@ -382,10 +407,11 @@ cleanup() {
         rm -rf "${cout}/lost+found"
         # Short lock so two finishing VMs don't interleave merges. -u keeps the NEWER
         # file (mtimes are preserved end-to-end), so a stale snapshot can't clobber a
-        # freshly refreshed token. No --delete: never wipes another VM's data.
+        # freshly refreshed token.
         (
           exec 8>"${CONFIG_DIR}.lock"
           flock 8
+          propagate_config_deletions "${cout}"
           rsync -au --exclude 'lost+found' "${cout}/" "${CONFIG_DIR}/"
         )
       else
@@ -430,6 +456,8 @@ done
 (
   exec 8>"${CONFIG_DIR}.lock"
   flock 8
+  find "${CONFIG_DIR}" -mindepth 1 -path "${CONFIG_DIR}/lost+found" -prune -o \
+    -printf '%P\0%T@ %s %y\0' > "${CONFIG_MANIFEST}"
   cfg_mb=$(du -sm "${CONFIG_DIR}" 2>/dev/null | cut -f1)
   cfg_mb=$(( cfg_mb * 2 + 256 ))
   truncate -s "${cfg_mb}M" "${CONFIG_DISK}"

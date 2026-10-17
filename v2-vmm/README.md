@@ -84,7 +84,8 @@ up between runs (they clear on reboot).
 
 Credentials and Copilot state (sessions for `/resume`, history, settings) persist in
 `~/dev/copilot_config/`: new and updated files are merged back on every exit (newer
-file wins; deletions made inside the VM are not propagated).
+file wins). Files deleted inside the VM, e.g. by `/logout`, are deleted on the
+host too, unless the host copy changed while the VM ran.
 
 **Everyday use:**
 
@@ -182,7 +183,7 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 Expected: all four tests pass. One boots a VM, writes a marker through the NFS share,
 checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
 checks that a file written to `~/.copilot` in the guest is merged back into the
-temporary host config, checks that `xclip` in the guest reaches a stand-in
+temporary host config and one deleted there is removed, checks that `xclip` in the guest reaches a stand-in
 host `wl-copy`, checks that tricky guest arguments (newlines, empty
 strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
 exiting 7 and checks the launcher returns 7; one pushes a 33x111 size over the

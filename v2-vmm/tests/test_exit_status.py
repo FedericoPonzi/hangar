@@ -183,6 +183,8 @@ while not os.path.exists(out):
     time.sleep(0.02)
 PY
 fi
+# Stand-in for another VM touching the host config while this one runs.
+[ -z "${TEST_FC_HOOK:-}" ] || bash -c "$TEST_FC_HOOK"
 if [ "$TEST_FC_WAIT" = "1" ]; then
   touch "$TEST_FC_READY"
   exec /bin/sleep 30
