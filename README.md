@@ -52,10 +52,11 @@ wrapper startup.
 | [`v1-docker/`](v1-docker/README.md) | Docker image and launcher |
 | [`v2-vmm/`](v2-vmm/README.md) | Firecracker image, launcher, and host network/NFS helpers |
 | [`mcps/`](mcps/README.md) | Optional MCP integrations, currently Godot with runtime-specific setup |
-| [`common/`](common/README.md) | Shared clipboard bridge and host setup utilities |
+| [`common/`](common/README.md) | Shared clipboard bridge, agent definitions and host setup utilities |
 
-Copilot is the currently packaged agent. Support for other harnesses, such as
-Claude, Gemini, or Codex, is a future direction, not an implemented capability.
+Copilot is the default agent. The Firecracker version can also run Claude Code,
+Gemini CLI or Codex (`HARNESS=claude ./v2-vmm/run.sh`); the Docker version is
+Copilot-only for now.
 
 ## Migrating existing commands
 

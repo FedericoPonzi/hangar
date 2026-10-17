@@ -78,9 +78,22 @@ AUTO_TEARDOWN=${AUTO_TEARDOWN-}
 case "${AUTO_TEARDOWN}" in 1|true|yes|on) AUTO_TEARDOWN=1 ;; *) AUTO_TEARDOWN="" ;; esac
 if [ -n "${QUIET}" ]; then BOOT_EXTRA="quiet loglevel=0 "; else BOOT_EXTRA=""; fi
 
-# Persistent Copilot auth/config — a plain host DIRECTORY (inspectable, shared by
-# all instances). Copied into a per-VM disk on start, merged back on exit.
-CONFIG_DIR=${HOST_COPILOT_DIR:-"${HOME}/dev/copilot_config"}
+# Which agent CLI to run (see common/harness.sh); all are baked into the rootfs.
+HARNESS=${HARNESS:-copilot}
+# shellcheck source=../common/harness.sh
+source "${SCRIPT_DIR}/../common/harness.sh"
+if ! harness_load "${HARNESS}" /home/appuser; then
+  echo "Error: unknown HARNESS '${HARNESS}' (supported: ${HARNESSES})" >&2
+  exit 1
+fi
+
+# Persistent agent auth/state — a plain host DIRECTORY per harness (inspectable,
+# shared by all instances). Copied into a per-VM disk on start, merged back on exit.
+if [ "${HARNESS}" = copilot ]; then
+  CONFIG_DIR=${AGENT_CONFIG_DIR:-${HOST_COPILOT_DIR:-"${HOME}/dev/copilot_config"}}
+else
+  CONFIG_DIR=${AGENT_CONFIG_DIR:-"${HOME}/dev/${HARNESS}_config"}
+fi
 
 # Per-VM project exports are bind-mounted here (root-owned, tmpfs, clears on
 # reboot) so the guest never sees your real host path and cleanup is slot-keyed.
@@ -140,7 +153,7 @@ esac
 #
 # Stamp of the guest-baked sources; used both here (rebuild-if-stale) and as a
 # hard precondition further down.
-source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" "${CLIP_DIR}/clip-shim" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" "${CLIP_DIR}/clip-shim" "${SCRIPT_DIR}/../common/harness.sh" 2>/dev/null | sha256sum | cut -d' ' -f1; }
 EXPECTED_STAMP=$(source_stamp)
 
 ensure_prereqs() {
@@ -158,7 +171,7 @@ ensure_prereqs() {
     echo "==> rootfs.ext4 missing — building it (./build.sh; this takes a few minutes)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   elif [ "${have_stamp}" != "${EXPECTED_STAMP}" ]; then
-    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile/winsize.py/clip-shim changed) — rebuilding (./build.sh)"
+    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile/winsize.py/clip-shim/harness.sh changed) — rebuilding (./build.sh)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   fi
   # 3. Host networking: bridge + tap pool (gone after each host reboot).
@@ -204,14 +217,14 @@ fi
 # --- Preconditions ---------------------------------------------------------
 [ -f "${ROOTFS}" ]   || die "rootfs not found (${ROOTFS}). Run ./build.sh first."
 # Refuse to boot a stale rootfs. build.sh stamps rootfs.ext4 with a hash of the
-# guest-baked sources (vm-init.sh, Dockerfile, winsize.py, clip-shim); if you changed any and did
+# guest-baked sources (vm-init.sh, Dockerfile, winsize.py, clip-shim, harness.sh); if you changed any and did
 # not rebuild, the boot would silently use the OLD guest init. (Auto-setup above
 # normally rebuilds for you; this guards the NO_AUTO_SETUP path.)
 ROOTFS_STAMP_FILE="${ROOTFS}.buildinfo"
 if [ ! -f "${ROOTFS_STAMP_FILE}" ]; then
   die "rootfs.ext4 has no build stamp — it was built by an older build.sh. Rebuild it: ./build.sh"
 elif [ "$(cat "${ROOTFS_STAMP_FILE}" 2>/dev/null)" != "${EXPECTED_STAMP}" ]; then
-  die "rootfs.ext4 is STALE: vm-init.sh, the Dockerfile, winsize.py or clip-shim changed since it was built. Rebuild it: ./build.sh"
+  die "rootfs.ext4 is STALE: vm-init.sh, the Dockerfile, winsize.py, clip-shim or harness.sh changed since it was built. Rebuild it: ./build.sh"
 fi
 [ -f "${KERNEL}" ]   || die "kernel not found (${KERNEL}). Run ./install-firecracker.sh."
 [ -x "${FC_BIN}" ]   || die "firecracker binary not found (${FC_BIN}). Run ./install-firecracker.sh."
@@ -397,10 +410,10 @@ cleanup() {
       # config — skip the write-back to save time. (First-time auth, or an explicit
       # auth/login command, still falls through to the merge below, so logins are
       # never lost.)
-      say "==> Skipping Copilot auth/config write-back (CONFIG_READONLY=1; host already authenticated)"
+      say "==> Skipping ${HARNESS} auth/config write-back (CONFIG_READONLY=1; host already authenticated)"
     else
       say ""
-      say "==> Merging Copilot auth/config back to ${CONFIG_DIR}"
+      say "==> Merging ${HARNESS} auth/config back to ${CONFIG_DIR}"
       local cout
       cout=$(mktemp -d)
       if debugfs -R "rdump / ${cout}" "${CONFIG_DISK}" >/dev/null 2>&1; then
@@ -468,6 +481,7 @@ done
 # Each value is a raw file (read with `cat` in the guest, never sourced).
 META_SRC=$(mktemp -d "${RUN_DIR}/meta-src.XXXXXX")
 printf '%s\n' "${PROJECT_NAME}"            > "${META_SRC}/project_name"
+printf '%s\n' "${HARNESS}"                 > "${META_SRC}/harness"
 printf '%s\n' "${COPILOT_DNS}"             > "${META_SRC}/dns"
 printf '%s\n' "${TERM:-xterm-256color}"    > "${META_SRC}/term"
 printf '%s\n' "${GUEST_IP}"                > "${META_SRC}/guest_ip"

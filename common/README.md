@@ -13,6 +13,13 @@ without any display access. Both wrappers use it:
 
 The channel is one-way: the agent can set the clipboard, never read it.
 
+## Agent harnesses
+
+[`harness.sh`](harness.sh) defines the agent CLIs the wrappers can run (`copilot`,
+`claude`, `gemini`, `codex`): the npm package, the state directory under `$HOME`,
+the default command and any env needed to keep state in that directory. To add a
+harness, add a case there and its npm package to `v2-vmm/Dockerfile`.
+
 ## Docker Engine on Ubuntu
 
 Both runtime implementations use Docker to build their images. If Docker is not

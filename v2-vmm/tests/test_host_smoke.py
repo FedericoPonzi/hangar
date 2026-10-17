@@ -19,6 +19,7 @@ ROOTFS_SOURCES = (
     "Dockerfile",
     "winsize.py",
     "../common/clipboard/clip-shim",
+    "../common/harness.sh",
 )
 
 
@@ -116,7 +117,7 @@ class HostSmokeTests(unittest.TestCase):
                 self.fail("the guest never saw the resize sent over vsock")
             time.sleep(0.2)
 
-    def run_smoke(self, vcpus, guest_status=0, resize=False):
+    def run_smoke(self, vcpus, guest_status=0, resize=False, harness="copilot"):
         root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
         vm = root / "vm"
         vm.mkdir()
@@ -157,7 +158,8 @@ class HostSmokeTests(unittest.TestCase):
         env.update(
             NO_AUTO_SETUP="1",
             AUTO_TEARDOWN="0",
-            HOST_COPILOT_DIR=str(config),
+            HARNESS=harness,
+            AGENT_CONFIG_DIR=str(config),
             VCPUS=str(vcpus),
             QUIET="1",
         )
@@ -178,8 +180,9 @@ class HostSmokeTests(unittest.TestCase):
                         + "printf 'mounted\\n' > smoke-ok; "
                         "stat -f -c %T / > root-fstype; "
                         "echo rw > /var/tmp/root-write && cat /var/tmp/root-write > root-write; "
-                        "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
-                        "rm \"$HOME/.copilot/smoke-delete\"; "
+                        f"printf 'state\\n' > \"$HOME/.{harness}/smoke-state\"; "
+                        f"rm \"$HOME/.{harness}/smoke-delete\"; "
+                        "command -v copilot claude gemini codex | wc -l > agents-out; "
                         "printf 'clip ✓' | xclip -selection clipboard; "
                         "printf '%s\\0' \"$@\" > argv-out; "
                         f"exit {guest_status}",
@@ -248,6 +251,7 @@ class HostSmokeTests(unittest.TestCase):
                 )
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 self.assertFalse((config / "smoke-delete").exists())
+                self.assertEqual((project / "agents-out").read_text().strip(), "4")
                 deadline = time.monotonic() + 10
                 while not (project / "clip-out").exists() and time.monotonic() < deadline:
                     time.sleep(0.1)
@@ -275,6 +279,9 @@ class HostSmokeTests(unittest.TestCase):
 
     def test_terminal_resize_reaches_guest(self):
         self.run_smoke(vcpus=2, resize=True)
+
+    def test_other_harness_gets_its_config_dir(self):
+        self.run_smoke(vcpus=2, harness="codex")
 
     def test_invalid_vmm_configuration(self):
         self.run_smoke(vcpus=0)

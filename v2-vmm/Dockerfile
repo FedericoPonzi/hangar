@@ -43,6 +43,9 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --default-toolchain stable --profile minimal --component rustfmt \
   && chmod -R a+rw $RUSTUP_HOME $CARGO_HOME
 
+# Other agent CLIs (HARNESS=claude|gemini|codex in run.sh; see common/harness.sh).
+RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex
+
 ARG COPILOT_VERSION=latest
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
@@ -59,7 +62,7 @@ RUN printf '%s\n' \
 RUN userdel -r node 2>/dev/null || true \
   && groupdel node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
-  && mkdir -p /home/appuser/.copilot \
+  && mkdir -p /home/appuser/.copilot /home/appuser/.claude /home/appuser/.gemini /home/appuser/.codex \
   && chown -R 1000:1000 /home/appuser
 
 # Allow Copilot (running as the non-root appuser) to install packages on demand.

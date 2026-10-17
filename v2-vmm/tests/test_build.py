@@ -49,6 +49,7 @@ esac
 cp "$TEST_ROOTFS" "$TEST_DURING"
 cp "$4/usr/local/lib/copilot-wrapper/winsize.py" "$TEST_STAGED_AGENT"
 cp "$4/usr/local/bin/xclip" "$TEST_STAGED_SHIM"
+cp "$4/usr/local/lib/copilot-wrapper/harness.sh" "$TEST_STAGED_HARNESS"
 [ -z "${TEST_MKFS_FAIL:-}" ] || exit 1
 for target; do :; done
 printf NEW > "$target"
@@ -63,6 +64,7 @@ printf NEW > "$target"
             TEST_DURING=str(self.root / "during-build"),
             TEST_STAGED_AGENT=str(self.root / "staged-agent"),
             TEST_STAGED_SHIM=str(self.root / "staged-shim"),
+            TEST_STAGED_HARNESS=str(self.root / "staged-harness"),
         )
 
     def build(self, **extra):
@@ -105,6 +107,10 @@ printf NEW > "$target"
         shim = self.root / "staged-shim"
         self.assertEqual(shim.read_bytes(), (VMM_DIR / "../common/clipboard/clip-shim").read_bytes())
         self.assertTrue(os.access(shim, os.X_OK))
+        self.assertEqual(
+            (self.root / "staged-harness").read_bytes(),
+            (VMM_DIR / "../common/harness.sh").read_bytes(),
+        )
 
 
 if __name__ == "__main__":

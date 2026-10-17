@@ -94,6 +94,16 @@ host too, unless the host copy changed while the VM ran.
 ./run.sh                         # uses the current directory
 ```
 
+**Other agents:** the image also ships Claude Code, Gemini CLI and Codex. Pick one
+with `HARNESS`; each keeps its own auth/state in `~/dev/<harness>_config/`:
+
+```bash
+HARNESS=claude ./run.sh ~/my-project     # also: gemini, codex (default: copilot)
+```
+
+Log in inside the VM the first time, as you would on the host. Agents that need a
+browser callback on `localhost` may need their device-code or paste-the-code flow.
+
 Extra arguments after the project path become the guest command, passed through
 exactly (newlines, empty strings, and spaces are preserved), e.g.
 `./run.sh . copilot -p $'first line\nsecond line'`.
@@ -115,7 +125,9 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 |----------|---------|-------------|
 | `COPILOT_VERSION` | `latest` | Copilot CLI version (or `./build.sh <version>`). |
 | `ROOTFS_SIZE_MB` | `6144` | Rootfs image size (build time). |
-| `HOST_COPILOT_DIR` | `~/dev/copilot_config` | Host dir holding Copilot auth/config. |
+| `HARNESS` | `copilot` | Agent CLI to run: `copilot`, `claude`, `gemini` or `codex`. |
+| `AGENT_CONFIG_DIR` | `~/dev/<harness>_config` | Host dir holding the agent's auth/state. |
+| `HOST_COPILOT_DIR` | `~/dev/copilot_config` | Older name for `AGENT_CONFIG_DIR`, Copilot only. |
 | `VCPUS` / `MEM_MIB` | `2` / `2048` | Guest CPU / memory. |
 | `SCRATCH_MB` | `8192` | Guest-writable space on top of the read-only rootfs (sparse; discarded on exit). |
 | `TAP_POOL_SIZE` | `8` | Max concurrent VMs (must match `setup-net.sh`). |
@@ -180,16 +192,18 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
   python3 -m unittest discover -s v2-vmm/tests -p 'test_host_smoke.py' -v
 ```
 
-Expected: all four tests pass. One boots a VM, writes a marker through the NFS share,
+Expected: all five tests pass. One boots a VM, writes a marker through the NFS share,
 checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
 checks that a file written to `~/.copilot` in the guest is merged back into the
 temporary host config and one deleted there is removed, checks that `xclip` in the guest reaches a stand-in
 host `wl-copy`, checks that tricky guest arguments (newlines, empty
 strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
 exiting 7 and checks the launcher returns 7; one pushes a 33x111 size over the
-VM's vsock and checks the guest tty is resized and the command gets `SIGWINCH`; the last uses an invalid zero-vCPU
+VM's vsock and checks the guest tty is resized and the command gets `SIGWINCH`; one
+repeats the first with `HARNESS=codex` (state goes to `~/.codex`, and all four agent
+CLIs are installed); the last uses an invalid zero-vCPU
 configuration and checks that the launcher reports VMM failure and returns
-nonzero. If `vm-init.sh`, `Dockerfile`, `winsize.py` or `common/clipboard/clip-shim` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
+nonzero. If `vm-init.sh`, `Dockerfile`, `winsize.py`, `common/clipboard/clip-shim` or `common/harness.sh` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
 (no arguments). After a host reboot, rerun
 `sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
 

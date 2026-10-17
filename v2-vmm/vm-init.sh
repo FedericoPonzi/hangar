@@ -6,7 +6,7 @@
 #      per-run scratch disk (vde), pivot into the overlay and re-exec there.
 #   1. Mount the kernel virtual filesystems (proc/sys/dev/pts).
 #   2. Mount the per-run metadata disk and read project name + network + command.
-#   3. Mount the persistent Copilot config disk (/home/appuser/.copilot).
+#   3. Mount the persistent agent config disk (e.g. /home/appuser/.copilot).
 #   4. Bring up networking (static IP + default route + DNS).
 #   5. LIVE-mount the host project directory over NFSv4 (edits are visible on the
 #      host in real time — this is a real shared filesystem, not a copy).
@@ -86,11 +86,13 @@ HOST_GID="1000"
 TERM_ROWS="24"
 TERM_COLS="80"
 CLIPBOARD=""
+HARNESS="copilot"
 declare -a ARGV=()
 
 mkdir -p /run/vm-meta
 if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/project_name ]   && PROJECT_NAME=$(head -n1 /run/vm-meta/project_name)
+  [ -s /run/vm-meta/harness ]        && HARNESS=$(head -n1 /run/vm-meta/harness)
   [ -s /run/vm-meta/dns ]            && COPILOT_DNS=$(head -n1 /run/vm-meta/dns)
   [ -s /run/vm-meta/term ]           && GUEST_TERM=$(head -n1 /run/vm-meta/term)
   [ -s /run/vm-meta/guest_ip ]       && GUEST_IP=$(head -n1 /run/vm-meta/guest_ip)
@@ -112,7 +114,15 @@ else
 fi
 [ -n "${PROJECT_NAME}" ] || PROJECT_NAME="project"
 [ -n "${COPILOT_DNS}" ]  || COPILOT_DNS="${DEFAULT_DNS}"
-[ "${#ARGV[@]}" -eq 0 ] && ARGV=(copilot --banner)
+# shellcheck source=../common/harness.sh
+. /usr/local/lib/copilot-wrapper/harness.sh
+if ! harness_load "${HARNESS}" /home/appuser; then
+  log "WARNING: unknown harness '${HARNESS}'; using copilot"
+  HARNESS=copilot
+  harness_load copilot /home/appuser
+fi
+CONFIG_MNT="/home/appuser/${HARNESS_CONFIG}"
+[ "${#ARGV[@]}" -eq 0 ] && ARGV=("${HARNESS_CMD[@]}")
 
 # Unique hostname so concurrent VMs present distinct NFSv4 client identities.
 hostname "copilot-fc-${INSTANCE_ID}" 2>/dev/null
@@ -138,12 +148,12 @@ chown -R "${HOST_UID}:${HOST_GID}" /home/appuser 2>/dev/null
 
 WORKDIR="/work/${PROJECT_NAME}"
 
-# 3. Persistent Copilot config disk (vdb, block, copied in/out by the host) --
-mkdir -p /home/appuser/.copilot
-if mount /dev/vdb /home/appuser/.copilot 2>/dev/null; then
-  chown appuser:appuser /home/appuser/.copilot 2>/dev/null
+# 3. Persistent agent config disk (vdb, block, copied in/out by the host) ----
+mkdir -p "${CONFIG_MNT}"
+if mount /dev/vdb "${CONFIG_MNT}" 2>/dev/null; then
+  chown appuser:appuser "${CONFIG_MNT}" 2>/dev/null
 else
-  log "WARNING: could not mount Copilot config disk /dev/vdb"
+  log "WARNING: could not mount the ${HARNESS} config disk /dev/vdb"
 fi
 
 # 4. Networking -------------------------------------------------------------
@@ -270,7 +280,7 @@ CLIP_ENV=()
 [ "${CLIPBOARD:-}" = 1 ] && CLIP_ENV=("DISPLAY=:0" "COPILOT_CLIP_VSOCK=2:1025")
 # shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
 setsid -w -c gosu appuser \
-  env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" "${CLIP_ENV[@]}" \
+  env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" "${CLIP_ENV[@]}" "${HARNESS_ENV[@]}" \
   bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
     bash "${RUN_DIR_GUEST}" "${ARGV[@]}"
 CMD_RC=$?
@@ -285,7 +295,7 @@ printf '%s\n' "${CMD_RC}" | dd of=/dev/vdd conv=fsync status=none 2>/dev/null \
 cd /
 sync
 umount "${WORKDIR}"           2>/dev/null || umount -l "${WORKDIR}" 2>/dev/null
-umount /home/appuser/.copilot 2>/dev/null
+umount "${CONFIG_MNT}"        2>/dev/null
 umount /run/vm-meta           2>/dev/null
 sync
 vlog "command exited; shutting the VM down"

@@ -24,12 +24,13 @@ command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 command -v mkfs.ext4 >/dev/null || { echo "mkfs.ext4 (e2fsprogs) is required" >&2; exit 1; }
 
 # Stamp the rootfs with a hash of the guest-baked inputs (the guest init script,
-# the Dockerfile, winsize.py and the clipboard shim). run.sh refuses to boot if this stamp doesn't match the
+# the Dockerfile, winsize.py, the clipboard shim and harness.sh). run.sh refuses to boot if this stamp doesn't match the
 # current sources — that catches the #1 footgun: editing vm-init.sh (or the
 # Dockerfile) but forgetting to re-run ./build.sh. Hashed before building so an
 # edit made mid-build leaves the result stale rather than wrongly current.
 CLIP_SHIM="${SCRIPT_DIR}/../common/clipboard/clip-shim"
-ROOTFS_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" "${CLIP_SHIM}" | sha256sum | cut -d' ' -f1)
+HARNESS_SH="${SCRIPT_DIR}/../common/harness.sh"
+ROOTFS_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" "${CLIP_SHIM}" "${HARNESS_SH}" | sha256sum | cut -d' ' -f1)
 
 echo "==> Building image ${IMAGE_TAG} (copilot ${COPILOT_VERSION})"
 docker build --build-arg COPILOT_VERSION="${COPILOT_VERSION}" \
@@ -65,6 +66,7 @@ echo "==> Injecting guest init + base mountpoints"
 ${SUDO} install -m 0755 "${SCRIPT_DIR}/vm-init.sh" "${STAGING}/sbin/vm-init"
 ${SUDO} install -D -m 0755 "${SCRIPT_DIR}/winsize.py" "${STAGING}/usr/local/lib/copilot-wrapper/winsize.py"
 ${SUDO} install -D -m 0755 "${CLIP_SHIM}" "${STAGING}/usr/local/bin/xclip"
+${SUDO} install -D -m 0644 "${HARNESS_SH}" "${STAGING}/usr/local/lib/copilot-wrapper/harness.sh"
 ${SUDO} mkdir -p \
   "${STAGING}/work" "${STAGING}/proc" "${STAGING}/sys" "${STAGING}/dev" "${STAGING}/dev/pts" \
   "${STAGING}/run" "${STAGING}/home/appuser/.copilot"
