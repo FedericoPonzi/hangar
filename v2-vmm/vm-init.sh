@@ -76,7 +76,7 @@ if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/term_rows ]      && TERM_ROWS=$(head -n1 /run/vm-meta/term_rows)
   [ -s /run/vm-meta/term_cols ]      && TERM_COLS=$(head -n1 /run/vm-meta/term_cols)
   if [ -f /run/vm-meta/cmd ]; then
-    while IFS= read -r line; do ARGV+=("$line"); done < /run/vm-meta/cmd
+    while IFS= read -r -d '' arg; do ARGV+=("$arg"); done < /run/vm-meta/cmd
   fi
 else
   log "WARNING: no metadata disk (/dev/vdc); using defaults"

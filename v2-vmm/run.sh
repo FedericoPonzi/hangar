@@ -417,9 +417,10 @@ case "${TERM_ROWS}" in ''|*[!0-9]*) TERM_ROWS=24 ;; esac
 case "${TERM_COLS}" in ''|*[!0-9]*) TERM_COLS=80 ;; esac
 printf '%s\n' "${TERM_ROWS}"               > "${META_SRC}/term_rows"
 printf '%s\n' "${TERM_COLS}"               > "${META_SRC}/term_cols"
-# Command argv, one element per line (no quoting headaches). Empty => default.
+# Command argv, NUL-terminated (args can't contain NUL, so this is lossless even
+# for newlines). Empty file => guest default command.
 : > "${META_SRC}/cmd"
-for arg in "$@"; do printf '%s\n' "${arg}" >> "${META_SRC}/cmd"; done
+for arg in "$@"; do printf '%s\0' "${arg}" >> "${META_SRC}/cmd"; done
 truncate -s 16M "${META_DISK}"
 mkfs.ext4 -F -q -d "${META_SRC}" "${META_DISK}"
 rm -rf "${META_SRC}"

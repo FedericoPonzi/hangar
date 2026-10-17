@@ -17,7 +17,7 @@ import test_host_smoke
 VMM_DIR = Path(__file__).resolve().parents[1]
 
 
-class ExitStatusTests(unittest.TestCase):
+class LauncherFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="vmm-status-")
         self.addCleanup(self.temp.cleanup)
@@ -68,8 +68,18 @@ case "${1:-}" in
 esac
 """,
         )
-        for name in ("ip", "mkfs.ext4", "debugfs", "rsync"):
+        for name in ("ip", "debugfs", "rsync"):
             self.write_command(self.bin / name, "exit 0\n")
+        self.meta_cmd = self.root / "meta-cmd"
+        self.write_command(
+            self.bin / "mkfs.ext4",
+            """
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-d" ] && [ -f "$2/cmd" ]; then cp "$2/cmd" "$TEST_META_CMD"; fi
+  shift
+done
+""",
+        )
         # Bound inherited pipe/lock lifetimes from the launcher keepalive's sleep.
         self.write_command(self.bin / "sleep", "exec /bin/sleep 0.05\n")
         self.write_command(
@@ -94,6 +104,7 @@ exit "$TEST_FC_STATUS"
             "TAP_POOL_SIZE": "1",
             "TERM": "dumb",
             "TEST_CALLS": str(self.calls),
+            "TEST_META_CMD": str(self.meta_cmd),
         }
 
     @staticmethod
@@ -101,7 +112,7 @@ exit "$TEST_FC_STATUS"
         path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
         path.chmod(0o755)
 
-    def run_launcher(self, status, quiet, log, terminate=False):
+    def run_launcher(self, status, quiet, log, terminate=False, argv=("true",)):
         ready = self.root / "fc-ready"
         env = dict(
             self.env,
@@ -112,7 +123,7 @@ exit "$TEST_FC_STATUS"
             TEST_FC_READY=str(ready),
         )
         with subprocess.Popen(
-            ["bash", str(self.vm / "run.sh"), str(self.project), "true"],
+            ["bash", str(self.vm / "run.sh"), str(self.project), *argv],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -148,6 +159,9 @@ exit "$TEST_FC_STATUS"
         unexports = [line for line in calls if line.startswith("-n exportfs -u ")]
         self.assertEqual(len(unexports), 2, calls)
         self.assertFalse((self.staging / "0").exists())
+
+
+class ExitStatusTests(LauncherFixture):
 
     def test_success(self):
         for quiet in (0, 1):

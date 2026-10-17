@@ -77,6 +77,10 @@ Credentials persist in `~/dev/copilot_config/` and are reused on future runs.
 ./run.sh                         # uses the current directory
 ```
 
+Extra arguments after the project path become the guest command, passed through
+exactly (newlines, empty strings, and spaces are preserved), e.g.
+`./run.sh . copilot -p $'first line\nsecond line'`.
+
 Exit Copilot (or `exit` a shell) to return — the VM reboots and Firecracker exits
 cleanly. If the console ever wedges, from another terminal run `./stop.sh` (or
 `./stop.sh <slot>`).
@@ -129,7 +133,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
 These execute the launcher in temporary fixtures with mocked privileged/network
 commands and tiny disk placeholders. Only the fixture's `/dev/kvm` precondition
 is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
-used. Success, exact failure statuses, quiet/verbose logs, and cleanup are checked.
+used. Success, exact failure statuses, quiet/verbose logs, cleanup, and lossless
+guest argv encoding/decoding are checked.
 The real-host tests are skipped unless explicitly enabled.
 
 ### Opt-in Linux/KVM smoke tests
@@ -149,9 +154,13 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 ```
 
 Expected: both tests pass. One boots a VM, writes a marker through the NFS share,
-and exits via `true`; the other uses an invalid zero-vCPU configuration and checks
-that the launcher reports VMM failure and returns nonzero. Guest inputs have not
-changed, so an otherwise up-to-date rootfs does not need rebuilding for this fix.
+checks that tricky guest arguments (newlines, empty strings, whitespace, shell
+syntax, unicode) arrive byte-for-byte, and exits via `true`; the other uses an
+invalid zero-vCPU configuration and checks that the launcher reports VMM failure
+and returns nonzero. If `vm-init.sh` or `Dockerfile` changed since your last
+build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
+(no arguments). After a host reboot, rerun
+`sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
 
 Each test uses a temporary project/config and an isolated launcher directory,
 shares the real slot locks, and still performs normal per-run sudo NFS

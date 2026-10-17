@@ -10,6 +10,20 @@ import unittest
 
 VMM_DIR = Path(__file__).resolve().parents[1]
 
+# Guest argv must survive newlines, empty strings, whitespace and shell syntax.
+TRICKY_ARGV = (
+    "printf",
+    "line1\nline2",
+    "trailing\n",
+    "",
+    "  spaced  ",
+    "tab\there",
+    "'single' \"double\"",
+    "$HOME * ? [x] `id`",
+    "-dash",
+    "ünïcødé ✓",
+)
+
 
 @unittest.skipUnless(
     os.environ.get("VMM_HOST_SMOKE") == "1",
@@ -98,7 +112,10 @@ class HostSmokeTests(unittest.TestCase):
                         str(project),
                         "sh",
                         "-c",
-                        "printf 'mounted\\n' > smoke-ok; exec true",
+                        "printf 'mounted\\n' > smoke-ok; "
+                        "printf '%s\\0' \"$@\" > argv-out; exec true",
+                        "sh",
+                        *TRICKY_ARGV,
                     ],
                     env=env,
                     stdin=subprocess.DEVNULL,
@@ -149,6 +166,8 @@ class HostSmokeTests(unittest.TestCase):
             else:
                 self.assertEqual(process.returncode, 0, output)
                 self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
+                expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
+                self.assertEqual((project / "argv-out").read_bytes(), expected)
             for pattern in ("run.*", "fc-*.pid", "starting.*"):
                 self.assertEqual(list((vm / "run").glob(pattern)), [], output)
             passed = True
