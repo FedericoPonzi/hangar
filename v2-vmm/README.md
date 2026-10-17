@@ -112,6 +112,11 @@ To update a component, delete its output and re-run (e.g. `rm rootfs.ext4`, or
 `rm firecracker vmlinux`). Tear down host setup with `sudo ./teardown-net.sh` and
 `sudo ./teardown-nfs.sh`.
 
+Concurrent launches provision one at a time: if several `run.sh` start while the
+rootfs is missing or stale, one builds it and the others wait. `build.sh` writes
+the new image to a temporary file and renames it into place, so a failed build
+keeps the previous `rootfs.ext4`, and running VMs are unaffected by a rebuild.
+
 ## Godot (optional)
 
 To give the in-VM Copilot full [Godot](https://godotengine.org/) MCP tools

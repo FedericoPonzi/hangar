@@ -125,7 +125,8 @@ say() { [ -n "${QUIET:-}" ] && return 0; echo "$@"; }
 #
 # Stamp of the guest-baked sources; used both here (rebuild-if-stale) and as a
 # hard precondition further down.
-EXPECTED_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" 2>/dev/null | sha256sum | cut -d' ' -f1)
+source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+EXPECTED_STAMP=$(source_stamp)
 
 ensure_prereqs() {
   # 1. Firecracker binary + guest kernel (fetch only if missing — delete to update).
@@ -165,7 +166,25 @@ ensure_prereqs() {
     fi
   fi
 }
-[ -n "${NO_AUTO_SETUP:-}" ] || ensure_prereqs
+# Serialize provisioning across concurrent launchers: the first one builds/sets up,
+# the rest wait and then find everything already in place (the checks re-run
+# inside the lock). Brief contention from another launcher's no-op checks is
+# normal, so only long waits are announced.
+if [ -z "${NO_AUTO_SETUP:-}" ]; then
+  exec {PROVISION_FD}>"${LOCK_DIR}/provision.lock"
+  if ! flock -w 3 "${PROVISION_FD}"; then
+    echo "==> Waiting for another run.sh to finish provisioning (build/setup)..." >&2
+    flock "${PROVISION_FD}"
+  fi
+  # Hold off an in-flight AUTO_TEARDOWN; once we release, it sees our starting marker.
+  exec {TEARDOWN_FD}>"${RUN_BASE}/infra-teardown.lock"
+  flock "${TEARDOWN_FD}"
+  # Sources may have been edited (and rebuilt) while we waited.
+  EXPECTED_STAMP=$(source_stamp)
+  # Don't let build/setup children (e.g. daemons) inherit and pin the locks.
+  ( exec {PROVISION_FD}>&- {TEARDOWN_FD}>&-; ensure_prereqs ) || exit $?
+  exec {PROVISION_FD}>&- {TEARDOWN_FD}>&-
+fi
 
 # --- Preconditions ---------------------------------------------------------
 [ -f "${ROOTFS}" ]   || die "rootfs not found (${ROOTFS}). Run ./build.sh first."

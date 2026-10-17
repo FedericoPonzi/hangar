@@ -23,21 +23,36 @@ SUDO=""
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 command -v mkfs.ext4 >/dev/null || { echo "mkfs.ext4 (e2fsprogs) is required" >&2; exit 1; }
 
+# Stamp the rootfs with a hash of the guest-baked inputs (the guest init script
+# and the Dockerfile). run.sh refuses to boot if this stamp doesn't match the
+# current sources — that catches the #1 footgun: editing vm-init.sh (or the
+# Dockerfile) but forgetting to re-run ./build.sh. Hashed before building so an
+# edit made mid-build leaves the result stale rather than wrongly current.
+ROOTFS_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" | sha256sum | cut -d' ' -f1)
+
 echo "==> Building image ${IMAGE_TAG} (copilot ${COPILOT_VERSION})"
 docker build --build-arg COPILOT_VERSION="${COPILOT_VERSION}" \
   -t "${IMAGE_TAG}" "${SCRIPT_DIR}"
 
-echo "==> Creating ext4 rootfs (${ROOTFS_SIZE_MB} MiB) at ${ROOTFS}"
-rm -f "${ROOTFS}"
-truncate -s "${ROOTFS_SIZE_MB}M" "${ROOTFS}"
-
-STAGING=$(mktemp -d)
+# Build next to ROOTFS and rename into place at the end: the existing image stays
+# intact (and bootable) if the build fails, and launchers copying it mid-build
+# never see a half-written file.
+ROOTFS_TMP=""
+STAMP_TMP=""
+STAGING=""
 CID=""
 cleanup() {
-  ${SUDO} rm -rf "${STAGING}" 2>/dev/null || true
+  [ -z "${STAGING}" ] || ${SUDO} rm -rf "${STAGING}" 2>/dev/null || true
+  rm -f "${ROOTFS_TMP}" "${STAMP_TMP}"
   if [ -n "${CID}" ]; then docker rm -f "${CID}" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
+
+echo "==> Creating ext4 rootfs (${ROOTFS_SIZE_MB} MiB) at ${ROOTFS}"
+ROOTFS_TMP=$(mktemp "${ROOTFS}.tmp.XXXXXX")
+STAMP_TMP=$(mktemp "${ROOTFS}.buildinfo.tmp.XXXXXX")
+truncate -s "${ROOTFS_SIZE_MB}M" "${ROOTFS_TMP}"
+STAGING=$(mktemp -d)
 
 echo "==> Exporting container filesystem into a staging tree"
 CID=$(docker create "${IMAGE_TAG}")
@@ -55,18 +70,14 @@ ${SUDO} chown -R 1000:1000 "${STAGING}/home/appuser"
 echo "nameserver 8.8.8.8" | ${SUDO} tee "${STAGING}/etc/resolv.conf" >/dev/null
 
 echo "==> Building the ext4 image from the staging tree (no loop-mount)"
-${SUDO} mkfs.ext4 -F -q -d "${STAGING}" "${ROOTFS}"
-${SUDO} chown "$(id -u):$(id -g)" "${ROOTFS}"
+${SUDO} mkfs.ext4 -F -q -d "${STAGING}" "${ROOTFS_TMP}"
+${SUDO} chown "$(id -u):$(id -g)" "${ROOTFS_TMP}"
+chmod 0644 "${ROOTFS_TMP}"
 
-${SUDO} rm -rf "${STAGING}"
-trap - EXIT
-
-# Stamp the rootfs with a hash of the guest-baked inputs (the guest init script
-# and the Dockerfile). run.sh refuses to boot if this stamp doesn't match the
-# current sources — that catches the #1 footgun: editing vm-init.sh (or the
-# Dockerfile) but forgetting to re-run ./build.sh.
-ROOTFS_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" | sha256sum | cut -d' ' -f1)
-echo "${ROOTFS_STAMP}" > "${ROOTFS}.buildinfo"
+echo "${ROOTFS_STAMP}" > "${STAMP_TMP}"
+chmod 0644 "${STAMP_TMP}"
+mv -f "${ROOTFS_TMP}" "${ROOTFS}"
+mv -f "${STAMP_TMP}" "${ROOTFS}.buildinfo"
 
 echo
 echo "Done: ${ROOTFS}"

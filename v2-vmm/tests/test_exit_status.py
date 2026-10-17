@@ -52,6 +52,7 @@ class LauncherFixture(unittest.TestCase):
             (self.vm / "vm-init.sh").read_bytes()
             + (self.vm / "Dockerfile").read_bytes()
         ).hexdigest()
+        self.expected_stamp = stamp
         (self.vm / "rootfs.ext4.buildinfo").write_text(stamp + "\n")
         (self.vm / "rootfs.ext4").touch()
         (self.vm / "vmlinux").touch()
