@@ -84,7 +84,8 @@ exactly (newlines, empty strings, and spaces are preserved), e.g.
 `./run.sh . copilot -p $'first line\nsecond line'`.
 
 Exit Copilot (or `exit` a shell) to return — the VM reboots and Firecracker exits
-cleanly. If the console ever wedges, from another terminal run `./stop.sh` (or
+cleanly. `run.sh` exits with the guest command's status (e.g.
+`./run.sh . sh -c 'exit 3'` returns 3), so it works in scripts and CI. If the console ever wedges, from another terminal run `./stop.sh` (or
 `./stop.sh <slot>`).
 
 **Optional alias:**
@@ -121,10 +122,12 @@ To give the in-VM Copilot full [Godot](https://godotengine.org/) MCP tools
 
 ## Validating launcher exit status
 
-The launcher returns the **Firecracker process status**: zero for a normal VMM
-shutdown and the same nonzero status when Firecracker fails. This does not yet
-report the exit status of a command inside the guest: a failing guest command can
-still be followed by a successful VMM shutdown.
+If Firecracker fails, the launcher returns **Firecracker's nonzero status**.
+Otherwise it returns the **guest command's exit status**, which the guest writes
+to a small raw status drive before rebooting. If the VM shut down without
+recording a status (guest crash, kernel panic, forced stop), the launcher prints
+an error and returns 1. In the NFS rescue shell the requested command never ran,
+so a successful shell exit is reported as 1.
 
 Run container-safe regressions from the **repository root** with Python 3:
 
@@ -135,7 +138,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
 These execute the launcher in temporary fixtures with mocked privileged/network
 commands and tiny disk placeholders. Only the fixture's `/dev/kvm` precondition
 is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
-used. Success, exact failure statuses, quiet/verbose logs, cleanup, lossless
+used. Success, exact VMM and guest-command statuses, missing guest status, quiet/verbose logs, cleanup, lossless
 guest argv encoding/decoding, and default Copilot state write-back are checked.
 The real-host tests are skipped unless explicitly enabled.
 
@@ -155,13 +158,13 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
   python3 -m unittest discover -s v2-vmm/tests -p 'test_host_smoke.py' -v
 ```
 
-Expected: both tests pass. One boots a VM, writes a marker through the NFS share,
+Expected: all three tests pass. One boots a VM, writes a marker through the NFS share,
 checks that a file written to `~/.copilot` in the guest is merged back into the
 temporary host config, checks that tricky guest arguments (newlines, empty
-strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits via
-`true`; the other uses an invalid zero-vCPU configuration and checks that the
-launcher reports VMM failure and returns nonzero. If `vm-init.sh` or `Dockerfile` changed since your last
-build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
+strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
+exiting 7 and checks the launcher returns 7; the last uses an invalid zero-vCPU
+configuration and checks that the launcher reports VMM failure and returns
+nonzero. If `vm-init.sh` or `Dockerfile` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
 (no arguments). After a host reboot, rerun
 `sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
 

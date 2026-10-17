@@ -62,7 +62,7 @@ class HostSmokeTests(unittest.TestCase):
             timeout=10,
         )
 
-    def run_smoke(self, vcpus):
+    def run_smoke(self, vcpus, guest_status=0):
         root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
         vm = root / "vm"
         vm.mkdir()
@@ -113,7 +113,8 @@ class HostSmokeTests(unittest.TestCase):
                         "-c",
                         "printf 'mounted\\n' > smoke-ok; "
                         "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
-                        "printf '%s\\0' \"$@\" > argv-out; exec true",
+                        "printf '%s\\0' \"$@\" > argv-out; "
+                        f"exit {guest_status}",
                         "sh",
                         *TRICKY_ARGV,
                     ],
@@ -164,7 +165,7 @@ class HostSmokeTests(unittest.TestCase):
                 )
                 self.assertFalse((project / "smoke-ok").exists(), output)
             else:
-                self.assertEqual(process.returncode, 0, output)
+                self.assertEqual(process.returncode, guest_status, output)
                 self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
@@ -181,6 +182,9 @@ class HostSmokeTests(unittest.TestCase):
 
     def test_successful_boot_and_shutdown(self):
         self.run_smoke(vcpus=2)
+
+    def test_guest_command_status_is_returned(self):
+        self.run_smoke(vcpus=2, guest_status=7)
 
     def test_invalid_vmm_configuration(self):
         self.run_smoke(vcpus=0)

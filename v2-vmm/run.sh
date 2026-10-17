@@ -107,6 +107,8 @@ trap 'rm -rf "${RUN_DIR}"; rm -f "${STARTING_MARKER}"' EXIT
 INSTANCE_ROOTFS="${RUN_DIR}/rootfs.ext4"
 CONFIG_DISK="${RUN_DIR}/config.ext4"
 META_DISK="${RUN_DIR}/meta.ext4"
+# Raw (no filesystem) drive the guest writes the command's exit status to.
+STATUS_DISK="${RUN_DIR}/status.img"
 VM_CONFIG="${RUN_DIR}/vm-config.json"
 FC_LOG="${RUN_DIR}/firecracker.log"
 
@@ -424,6 +426,7 @@ for arg in "$@"; do printf '%s\0' "${arg}" >> "${META_SRC}/cmd"; done
 truncate -s 16M "${META_DISK}"
 mkfs.ext4 -F -q -d "${META_SRC}" "${META_DISK}"
 rm -rf "${META_SRC}"
+truncate -s 4K "${STATUS_DISK}"
 
 # --- Render the Firecracker config -----------------------------------------
 # Firecracker writes its OWN operational logs (version banner, vCPU/IO notices, "Vmm
@@ -445,6 +448,7 @@ sed -e "s|@KERNEL@|$(sed_rep "${KERNEL}")|g" \
     -e "s|@ROOTFS@|$(sed_rep "${INSTANCE_ROOTFS}")|g" \
     -e "s|@CONFIG_DISK@|$(sed_rep "${CONFIG_DISK}")|g" \
     -e "s|@META_DISK@|$(sed_rep "${META_DISK}")|g" \
+    -e "s|@STATUS_DISK@|$(sed_rep "${STATUS_DISK}")|g" \
     -e "s|@TAP_DEV@|$(sed_rep "${TAP_DEV}")|g" \
     -e "s|@GUEST_MAC@|$(sed_rep "${GUEST_MAC}")|g" \
     -e "s|@BOOT_EXTRA@|$(sed_rep "${BOOT_EXTRA}")|g" \
@@ -501,4 +505,11 @@ if [ "${FC_RC}" -ne 0 ] && [ -s "${FC_LOG}" ]; then
   echo "Error: Firecracker exited with status ${FC_RC}. Its log:" >&2
   cat "${FC_LOG}" >&2
 fi
-exit "${FC_RC}"
+[ "${FC_RC}" -eq 0 ] || exit "${FC_RC}"
+# The VMM exited cleanly: return the guest command's status (see vm-init.sh).
+GUEST_RC=$(head -c 16 "${STATUS_DISK}" | tr -d '\0' | head -n 1)
+case "${GUEST_RC}" in
+  [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) exit "${GUEST_RC}" ;;
+esac
+echo "Error: the guest did not report the command's exit status (crash or forced stop?)." >&2
+exit 1

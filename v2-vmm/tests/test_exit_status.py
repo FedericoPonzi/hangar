@@ -98,6 +98,9 @@ done
             self.vm / "firecracker",
             """
 [ -z "$TEST_FC_LOG" ] || printf '%s\\n' "$TEST_FC_LOG" >&2
+status_disk=$(sed -n 's/.*"path_on_host": "\\(.*status\\.img\\)".*/\\1/p' "$3")
+[ -z "$TEST_GUEST_STATUS" ] || printf '%s\\n' "$TEST_GUEST_STATUS" |
+  dd of="$status_disk" conv=notrunc status=none
 if [ "$TEST_FC_WAIT" = "1" ]; then
   touch "$TEST_FC_READY"
   exec /bin/sleep 30
@@ -117,6 +120,7 @@ exit "$TEST_FC_STATUS"
             "TERM": "dumb",
             "TEST_CALLS": str(self.calls),
             "TEST_META_CMD": str(self.meta_cmd),
+            "TEST_GUEST_STATUS": "0",
         }
 
     @staticmethod

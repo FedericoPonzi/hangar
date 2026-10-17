@@ -22,6 +22,12 @@
       "path_on_host": "@META_DISK@",
       "is_root_device": false,
       "is_read_only": true
+    },
+    {
+      "drive_id": "status",
+      "path_on_host": "@STATUS_DISK@",
+      "is_root_device": false,
+      "is_read_only": false
     }
   ],
   "network-interfaces": [

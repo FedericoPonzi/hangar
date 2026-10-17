@@ -232,13 +232,20 @@ if [ -z "${RESCUE}" ]; then
   stty inlcr 2>/dev/null
 fi
 # shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
-setsid -c gosu appuser \
+setsid -w -c gosu appuser \
   env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" \
       "COLUMNS=${TERM_COLS}" "LINES=${TERM_ROWS}" \
   bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
     bash "${RUN_DIR_GUEST}" "${ARGV[@]}"
+CMD_RC=$?
+# The requested command never ran in rescue mode, so never report success.
+[ -n "${RESCUE}" ] && [ "${CMD_RC}" -eq 0 ] && CMD_RC=1
 
 # 7. Clean shutdown ---------------------------------------------------------
+# Hand the exit status to run.sh via the raw status drive (vdd); fsync so it
+# reaches the host file before the reset below.
+printf '%s\n' "${CMD_RC}" | dd of=/dev/vdd conv=fsync status=none 2>/dev/null \
+  || log "WARNING: could not record the command's exit status"
 cd /
 sync
 umount "${WORKDIR}"           2>/dev/null || umount -l "${WORKDIR}" 2>/dev/null
