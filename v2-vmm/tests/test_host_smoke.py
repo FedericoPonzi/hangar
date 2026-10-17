@@ -166,6 +166,7 @@ class HostSmokeTests(unittest.TestCase):
                 self.assertFalse((project / "smoke-ok").exists(), output)
             else:
                 self.assertEqual(process.returncode, guest_status, output)
+                self.assertNotIn("Running Firecracker", stdout_path.read_text())
                 self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)

@@ -97,8 +97,22 @@ done
         self.write_command(
             self.vm / "firecracker",
             """
+config=""; log_path=""; level=info
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config-file) config=$2; shift ;;
+    --log-path) log_path=$2; shift ;;
+    --level) level=$2; shift ;;
+  esac
+  shift
+done
+# Like the real VMM: CLI logger flags apply before the startup banner.
+if [ "$level" = info ]; then
+  if [ -n "$log_path" ]; then echo "Running Firecracker vTEST" >> "$log_path"
+  else echo "Running Firecracker vTEST"; fi
+fi
 [ -z "$TEST_FC_LOG" ] || printf '%s\\n' "$TEST_FC_LOG" >&2
-status_disk=$(sed -n 's/.*"path_on_host": "\\(.*status\\.img\\)".*/\\1/p' "$3")
+status_disk=$(sed -n 's/.*"path_on_host": "\\(.*status\\.img\\)".*/\\1/p' "$config")
 [ -z "$TEST_GUEST_STATUS" ] || printf '%s\\n' "$TEST_GUEST_STATUS" |
   dd of="$status_disk" conv=notrunc status=none
 if [ "$TEST_FC_WAIT" = "1" ]; then
@@ -187,6 +201,9 @@ class ExitStatusTests(LauncherFixture):
                 self.assert_cleaned_up()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertNotIn("Error: Firecracker exited", result.stderr)
+                self.assertEqual(
+                    "Running Firecracker" in result.stdout, not quiet, result.stdout
+                )
 
     def test_failure_status_and_logs(self):
         for quiet in (0, 1):

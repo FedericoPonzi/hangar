@@ -111,6 +111,7 @@ META_DISK="${RUN_DIR}/meta.ext4"
 STATUS_DISK="${RUN_DIR}/status.img"
 VM_CONFIG="${RUN_DIR}/vm-config.json"
 FC_LOG="${RUN_DIR}/firecracker.log"
+FC_ERR="${RUN_DIR}/firecracker.stderr"
 
 die() { echo "Error: $*" >&2; exit 1; }
 # Informational chatter — silenced by QUIET=1 (errors/warnings use echo/die directly).
@@ -431,15 +432,9 @@ truncate -s 4K "${STATUS_DISK}"
 # --- Render the Firecracker config -----------------------------------------
 # Firecracker writes its OWN operational logs (version banner, vCPU/IO notices, "Vmm
 # is stopping", etc.) to the process stdout — the very fd the guest serial console
-# uses — so they can't be redirected away with a shell `2>`. When QUIET, point its
-# logger at a per-run file via the config JSON so all of it leaves the console and
-# stdout carries only the guest. (Empty in verbose mode, which keeps the inline logs.)
-if [ -n "${QUIET}" ]; then
-  : > "${FC_LOG}"
-  LOGGER_BLOCK="\"logger\": { \"log_path\": \"${FC_LOG}\", \"level\": \"Warn\", \"show_level\": false, \"show_log_origin\": false },"
-else
-  LOGGER_BLOCK=""
-fi
+# uses — so they can't be redirected away with a shell `2>`. When QUIET, the
+# logger is pointed at a per-run file with CLI flags at launch (see "Boot"): unlike
+# a config-JSON logger, those apply before the version banner is printed.
 # Escape characters that are special on the REPLACEMENT side of a sed `s|...|...|`
 # command (backslash, the `&` whole-match reference, and the `|` delimiter) so a
 # path or value containing any of them can't corrupt the generated JSON.
@@ -452,7 +447,6 @@ sed -e "s|@KERNEL@|$(sed_rep "${KERNEL}")|g" \
     -e "s|@TAP_DEV@|$(sed_rep "${TAP_DEV}")|g" \
     -e "s|@GUEST_MAC@|$(sed_rep "${GUEST_MAC}")|g" \
     -e "s|@BOOT_EXTRA@|$(sed_rep "${BOOT_EXTRA}")|g" \
-    -e "s|@LOGGER_BLOCK@|$(sed_rep "${LOGGER_BLOCK}")|g" \
     -e "s|@VCPUS@|$(sed_rep "${VCPUS}")|g" \
     -e "s|@MEM_MIB@|$(sed_rep "${MEM_MIB}")|g" \
     "${FC_TEMPLATE}" > "${VM_CONFIG}"
@@ -472,13 +466,12 @@ say "    command finish) to return — the VM reboots and Firecracker exits clea
 say "    If a guest ever WEDGES and the console won't respond, from ANOTHER terminal run:"
 say "        ${SCRIPT_DIR}/stop.sh ${TAP_INDEX}"
 exec 3<&0
-# The chatter Firecracker emits goes to its logger, which the rendered config points
-# at ${FC_LOG} when QUIET (see "Render the Firecracker config" above) so it stays off
-# the guest console. We ALSO divert its stderr to the same file to catch anything it
-# writes before the logger is configured. If Firecracker exits non-zero we dump the
-# captured log so real failures aren't hidden.
+# When QUIET, Firecracker's logger writes to ${FC_LOG} and its stderr to ${FC_ERR}
+# (separate files: the logger doesn't open in append mode, so sharing one file could
+# overwrite stderr output). Both are dumped if Firecracker exits non-zero.
 if [ -n "${QUIET}" ]; then
-  "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" <&3 2>>"${FC_LOG}" &
+  "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" \
+    --log-path "${FC_LOG}" --level Warn <&3 2>"${FC_ERR}" &
 else
   "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" <&3 &
 fi
@@ -501,9 +494,9 @@ FC_RC=0
 wait "${FC_PID}" || FC_RC=$?
 # Surface Firecracker's diverted log if it died abnormally (so QUIET never swallows
 # a real boot/VMM failure).
-if [ "${FC_RC}" -ne 0 ] && [ -s "${FC_LOG}" ]; then
+if [ "${FC_RC}" -ne 0 ] && { [ -s "${FC_LOG}" ] || [ -s "${FC_ERR}" ]; }; then
   echo "Error: Firecracker exited with status ${FC_RC}. Its log:" >&2
-  cat "${FC_LOG}" >&2
+  cat "${FC_LOG}" "${FC_ERR}" >&2 2>/dev/null || true
 fi
 [ "${FC_RC}" -eq 0 ] || exit "${FC_RC}"
 # The VMM exited cleanly: return the guest command's status (see vm-init.sh).
