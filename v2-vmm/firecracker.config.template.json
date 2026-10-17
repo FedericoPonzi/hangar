@@ -36,6 +36,10 @@
       "guest_mac": "@GUEST_MAC@"
     }
   ],
+  "vsock": {
+    "guest_cid": 3,
+    "uds_path": "vsock.sock"
+  },
   "machine-config": {
     "vcpu_count": @VCPUS@,
     "mem_size_mib": @MEM_MIB@

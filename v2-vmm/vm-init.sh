@@ -231,10 +231,13 @@ if [ -z "${RESCUE}" ]; then
   # on the default icrnl from `stty sane`, so this is skipped there.)
   stty inlcr 2>/dev/null
 fi
+# Live resizes from the host arrive over vsock (port must match run.sh). Started
+# only now so a newer forwarded size can't be overwritten by the stty above.
+python3 /usr/local/lib/copilot-wrapper/winsize.py guest vsock:1024 "${CONSOLE}" \
+  </dev/null >/dev/null 2>&1 &
 # shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
 setsid -w -c gosu appuser \
   env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" \
-      "COLUMNS=${TERM_COLS}" "LINES=${TERM_ROWS}" \
   bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
     bash "${RUN_DIR_GUEST}" "${ARGV[@]}"
 CMD_RC=$?

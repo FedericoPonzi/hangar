@@ -125,7 +125,7 @@ say() { [ -n "${QUIET:-}" ] && return 0; echo "$@"; }
 #
 # Stamp of the guest-baked sources; used both here (rebuild-if-stale) and as a
 # hard precondition further down.
-source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" 2>/dev/null | sha256sum | cut -d' ' -f1; }
 EXPECTED_STAMP=$(source_stamp)
 
 ensure_prereqs() {
@@ -136,14 +136,14 @@ ensure_prereqs() {
     echo "==> Firecracker binary/kernel missing — running install-firecracker.sh"
     "${SCRIPT_DIR}/install-firecracker.sh" || die "install-firecracker.sh failed."
   fi
-  # 2. Root filesystem (build if missing OR stale vs vm-init.sh/Dockerfile).
+  # 2. Root filesystem (build if missing OR stale vs vm-init.sh/Dockerfile/winsize.py).
   local have_stamp=""
   [ -f "${ROOTFS}.buildinfo" ] && have_stamp=$(cat "${ROOTFS}.buildinfo" 2>/dev/null)
   if [ ! -f "${ROOTFS}" ]; then
     echo "==> rootfs.ext4 missing — building it (./build.sh; this takes a few minutes)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   elif [ "${have_stamp}" != "${EXPECTED_STAMP}" ]; then
-    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile changed) — rebuilding (./build.sh)"
+    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile/winsize.py changed) — rebuilding (./build.sh)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   fi
   # 3. Host networking: bridge + tap pool (gone after each host reboot).
@@ -189,14 +189,14 @@ fi
 # --- Preconditions ---------------------------------------------------------
 [ -f "${ROOTFS}" ]   || die "rootfs not found (${ROOTFS}). Run ./build.sh first."
 # Refuse to boot a stale rootfs. build.sh stamps rootfs.ext4 with a hash of the
-# guest-baked sources (vm-init.sh + Dockerfile); if you changed either and did
+# guest-baked sources (vm-init.sh + Dockerfile + winsize.py); if you changed any and did
 # not rebuild, the boot would silently use the OLD guest init. (Auto-setup above
 # normally rebuilds for you; this guards the NO_AUTO_SETUP path.)
 ROOTFS_STAMP_FILE="${ROOTFS}.buildinfo"
 if [ ! -f "${ROOTFS_STAMP_FILE}" ]; then
   die "rootfs.ext4 has no build stamp — it was built by an older build.sh. Rebuild it: ./build.sh"
 elif [ "$(cat "${ROOTFS_STAMP_FILE}" 2>/dev/null)" != "${EXPECTED_STAMP}" ]; then
-  die "rootfs.ext4 is STALE: vm-init.sh or the Dockerfile changed since it was built. Rebuild it: ./build.sh"
+  die "rootfs.ext4 is STALE: vm-init.sh, the Dockerfile or winsize.py changed since it was built. Rebuild it: ./build.sh"
 fi
 [ -f "${KERNEL}" ]   || die "kernel not found (${KERNEL}). Run ./install-firecracker.sh."
 [ -x "${FC_BIN}" ]   || die "firecracker binary not found (${FC_BIN}). Run ./install-firecracker.sh."
@@ -344,6 +344,10 @@ cleanup() {
   [ -n "${STARTING_MARKER:-}" ] && rm -f "${STARTING_MARKER}"
   infra_teardown_if_idle
   [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null
+  if [ -n "${WINSIZE_PID:-}" ]; then
+    kill "${WINSIZE_PID}" 2>/dev/null || true
+    wait "${WINSIZE_PID}" 2>/dev/null || true
+  fi
   if [ -f "${CONFIG_DISK}" ]; then
     if [ -n "${CONFIG_READONLY:-}" ] && [ -n "${CONFIG_PREEXISTING:-}" ] && [ -z "${CONFIG_FORCE_WRITEBACK:-}" ]; then
       # Host was already authenticated at launch and the user asked for read-only
@@ -488,13 +492,24 @@ exec 3<&0
 # When QUIET, Firecracker's logger writes to ${FC_LOG} and its stderr to ${FC_ERR}
 # (separate files: the logger doesn't open in append mode, so sharing one file could
 # overwrite stderr output). Both are dumped if Firecracker exits non-zero.
+# It runs in RUN_DIR because the config's vsock uds_path is relative: an absolute
+# path under a deep checkout could exceed the 108-byte unix socket limit.
 if [ -n "${QUIET}" ]; then
-  "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" \
-    --log-path "${FC_LOG}" --level Warn <&3 2>"${FC_ERR}" &
+  ( cd "${RUN_DIR}" && exec "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" \
+    --log-path "${FC_LOG}" --level Warn ) <&3 2>"${FC_ERR}" &
 else
-  "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" <&3 &
+  ( cd "${RUN_DIR}" && exec "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" ) <&3 &
 fi
 FC_PID=$!
+# Forward live terminal resizes to the guest (winsize.py; port must match vm-init.sh).
+# Optional: without python3 the guest just keeps the size it booted with.
+WINSIZE_PID=""
+if command -v python3 >/dev/null 2>&1; then
+  # Drop the slot lock and console fds so it can't outlive us holding them.
+  ( exec {fd}>&- 3<&-; cd "${RUN_DIR}" && exec python3 "${SCRIPT_DIR}/winsize.py" host vsock.sock 1024 "$$" ) \
+    </dev/null >/dev/null 2>&1 &
+  WINSIZE_PID=$!
+fi
 echo "${FC_PID}" > "${FC_PID_FILE}"
 # Boot reached: the fc-<slot>.pid is now the authoritative "this VM exists" record,
 # so the pre-boot starting marker is no longer needed.

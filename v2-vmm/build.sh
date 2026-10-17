@@ -23,12 +23,12 @@ SUDO=""
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 command -v mkfs.ext4 >/dev/null || { echo "mkfs.ext4 (e2fsprogs) is required" >&2; exit 1; }
 
-# Stamp the rootfs with a hash of the guest-baked inputs (the guest init script
-# and the Dockerfile). run.sh refuses to boot if this stamp doesn't match the
+# Stamp the rootfs with a hash of the guest-baked inputs (the guest init script,
+# the Dockerfile and winsize.py). run.sh refuses to boot if this stamp doesn't match the
 # current sources — that catches the #1 footgun: editing vm-init.sh (or the
 # Dockerfile) but forgetting to re-run ./build.sh. Hashed before building so an
 # edit made mid-build leaves the result stale rather than wrongly current.
-ROOTFS_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" | sha256sum | cut -d' ' -f1)
+ROOTFS_STAMP=$(cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" | sha256sum | cut -d' ' -f1)
 
 echo "==> Building image ${IMAGE_TAG} (copilot ${COPILOT_VERSION})"
 docker build --build-arg COPILOT_VERSION="${COPILOT_VERSION}" \
@@ -62,6 +62,7 @@ CID=""
 
 echo "==> Injecting guest init + base mountpoints"
 ${SUDO} install -m 0755 "${SCRIPT_DIR}/vm-init.sh" "${STAGING}/sbin/vm-init"
+${SUDO} install -D -m 0755 "${SCRIPT_DIR}/winsize.py" "${STAGING}/usr/local/lib/copilot-wrapper/winsize.py"
 ${SUDO} mkdir -p \
   "${STAGING}/work" "${STAGING}/proc" "${STAGING}/sys" "${STAGING}/dev" "${STAGING}/dev/pts" \
   "${STAGING}/run" "${STAGING}/home/appuser/.copilot"

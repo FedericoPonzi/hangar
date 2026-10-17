@@ -1,4 +1,3 @@
-import hashlib
 import contextlib
 import io
 import os
@@ -42,16 +41,12 @@ class LauncherFixture(unittest.TestCase):
         launcher = (VMM_DIR / "run.sh").read_text()
         (self.vm / "run.sh").write_text(launcher.replace("/dev/kvm", str(kvm)))
         for name in (
-            "Dockerfile",
-            "vm-init.sh",
+            *test_host_smoke.ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "stop.sh",
         ):
             shutil.copyfile(VMM_DIR / name, self.vm / name)
-        stamp = hashlib.sha256(
-            (self.vm / "vm-init.sh").read_bytes()
-            + (self.vm / "Dockerfile").read_bytes()
-        ).hexdigest()
+        stamp = test_host_smoke.rootfs_stamp(self.vm)
         self.expected_stamp = stamp
         (self.vm / "rootfs.ext4.buildinfo").write_text(stamp + "\n")
         (self.vm / "rootfs.ext4").touch()
@@ -116,6 +111,32 @@ fi
 status_disk=$(sed -n 's/.*"path_on_host": "\\(.*status\\.img\\)".*/\\1/p' "$config")
 [ -z "$TEST_GUEST_STATUS" ] || printf '%s\\n' "$TEST_GUEST_STATUS" |
   dd of="$status_disk" conv=notrunc status=none
+if [ -n "${TEST_FC_VSOCK_OUT:-}" ]; then
+  # Like the real VMM, bind the (relative) vsock UDS from the config in our cwd.
+  uds=$(sed -n 's/.*"uds_path": "\\(.*\\)".*/\\1/p' "$config")
+  [ "$uds" = vsock.sock ] && [ "$(pwd -P)" = "$(cd "$(dirname "$config")" && pwd -P)" ] || exit 98
+  python3 - "$uds" "$TEST_FC_VSOCK_OUT" "$TEST_FC_VSOCK_EXPECT" "$TEST_FC_READY" <<'PY'
+import socket, sys
+uds, out, expect, ready = sys.argv[1:]
+server = socket.socket(socket.AF_UNIX)
+server.bind(uds)
+server.listen(4)
+server.settimeout(10)
+open(ready, "w").close()
+while True:
+    conn, _ = server.accept()
+    with conn:
+        stream = conn.makefile("rwb")
+        stream.readline()
+        stream.write(b"OK 1\\n")
+        stream.flush()
+        line = stream.readline().decode().strip()
+    with open(out, "a") as log:
+        log.write(line + "\\n")
+    if line == expect:
+        break
+PY
+fi
 if [ "$TEST_FC_WAIT" = "1" ]; then
   touch "$TEST_FC_READY"
   exec /bin/sleep 30

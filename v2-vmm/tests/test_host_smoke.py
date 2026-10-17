@@ -1,14 +1,40 @@
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import shutil
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 
 VMM_DIR = Path(__file__).resolve().parents[1]
+
+# Sources baked into the rootfs; their hash is the rootfs stamp (see build.sh).
+ROOTFS_SOURCES = ("vm-init.sh", "Dockerfile", "winsize.py")
+
+
+def load_winsize():
+    spec = importlib.util.spec_from_file_location("winsize", VMM_DIR / "winsize.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Waits (bounded) for a live resize: records the new size and that SIGWINCH fired.
+RESIZE_SCRIPT = (
+    "trap 'echo winch > winch-out' WINCH; : > resize-ready; i=0; "
+    "while [ \"$(stty size)\" != '33 111' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; "
+    "stty size > resize-out; "
+)
+
+
+def rootfs_stamp(directory):
+    return hashlib.sha256(
+        b"".join((Path(directory) / name).read_bytes() for name in ROOTFS_SOURCES)
+    ).hexdigest()
 
 # Guest argv must survive newlines, empty strings, whitespace and shell syntax.
 TRICKY_ARGV = (
@@ -40,11 +66,7 @@ class HostSmokeTests(unittest.TestCase):
         for name in ("rootfs.ext4", "rootfs.ext4.buildinfo", "vmlinux", "firecracker"):
             if not (VMM_DIR / name).is_file():
                 raise RuntimeError(f"Missing v2 artifact {name}; build/install it before running host tests")
-        stamp = hashlib.sha256(
-            (VMM_DIR / "vm-init.sh").read_bytes()
-            + (VMM_DIR / "Dockerfile").read_bytes()
-        ).hexdigest()
-        if (VMM_DIR / "rootfs.ext4.buildinfo").read_text().strip() != stamp:
+        if (VMM_DIR / "rootfs.ext4.buildinfo").read_text().strip() != rootfs_stamp(VMM_DIR):
             raise RuntimeError(
                 "Rootfs is stale; rebuild it with: ./v2-vmm/build.sh (no arguments)"
             )
@@ -62,7 +84,25 @@ class HostSmokeTests(unittest.TestCase):
             timeout=10,
         )
 
-    def run_smoke(self, vcpus, guest_status=0):
+    def push_resize(self, vm, project):
+        winsize = load_winsize()
+        deadline = time.monotonic() + 150
+        while not (project / "resize-ready").exists():
+            if time.monotonic() > deadline:
+                self.fail("guest never became ready for the resize")
+            time.sleep(0.2)
+        # Keep re-sending: run.sh's own forwarder may still push this terminal's
+        # size once the guest agent starts listening.
+        deadline = time.monotonic() + 30
+        while not (project / "resize-out").exists():
+            socks = list((vm / "run").glob("run.*/vsock.sock"))
+            if socks:
+                winsize.send_size(str(socks[0]), 1024, (33, 111))
+            if time.monotonic() > deadline:
+                self.fail("the guest never saw the resize sent over vsock")
+            time.sleep(0.2)
+
+    def run_smoke(self, vcpus, guest_status=0, resize=False):
         root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
         vm = root / "vm"
         vm.mkdir()
@@ -79,8 +119,7 @@ class HostSmokeTests(unittest.TestCase):
         for name in (
             "run.sh",
             "stop.sh",
-            "vm-init.sh",
-            "Dockerfile",
+            *ROOTFS_SOURCES,
             "firecracker.config.template.json",
         ):
             shutil.copyfile(VMM_DIR / name, vm / name)
@@ -109,9 +148,10 @@ class HostSmokeTests(unittest.TestCase):
                         "bash",
                         str(vm / "run.sh"),
                         str(project),
-                        "sh",
+                        "bash",
                         "-c",
-                        "printf 'mounted\\n' > smoke-ok; "
+                        (RESIZE_SCRIPT if resize else "")
+                        + "printf 'mounted\\n' > smoke-ok; "
                         "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
                         "printf '%s\\0' \"$@\" > argv-out; "
                         f"exit {guest_status}",
@@ -127,6 +167,8 @@ class HostSmokeTests(unittest.TestCase):
                 ) as process:
                     try:
                         try:
+                            if resize:
+                                self.push_resize(vm, project)
                             process.wait(timeout=180)
                         except subprocess.TimeoutExpired:
                             # stop.sh sees only this fixture's VMM PID files.
@@ -171,6 +213,9 @@ class HostSmokeTests(unittest.TestCase):
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
                 self.assertEqual((project / "argv-out").read_bytes(), expected)
+                if resize:
+                    self.assertEqual((project / "resize-out").read_text(), "33 111\n")
+                    self.assertEqual((project / "winch-out").read_text(), "winch\n")
             for pattern in ("run.*", "fc-*.pid", "starting.*"):
                 self.assertEqual(list((vm / "run").glob(pattern)), [], output)
             passed = True
@@ -186,6 +231,9 @@ class HostSmokeTests(unittest.TestCase):
 
     def test_guest_command_status_is_returned(self):
         self.run_smoke(vcpus=2, guest_status=7)
+
+    def test_terminal_resize_reaches_guest(self):
+        self.run_smoke(vcpus=2, resize=True)
 
     def test_invalid_vmm_configuration(self):
         self.run_smoke(vcpus=0)

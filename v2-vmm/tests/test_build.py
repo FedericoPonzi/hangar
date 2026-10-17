@@ -1,4 +1,3 @@
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +6,7 @@ import tempfile
 import unittest
 
 from test_exit_status import VMM_DIR, LauncherFixture
+from test_host_smoke import ROOTFS_SOURCES, rootfs_stamp
 
 write_command = LauncherFixture.write_command
 
@@ -18,15 +18,13 @@ class BuildTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.vm = self.root / "vm"
         self.vm.mkdir()
-        for name in ("build.sh", "vm-init.sh", "Dockerfile"):
+        for name in ("build.sh", *ROOTFS_SOURCES):
             shutil.copy2(VMM_DIR / name, self.vm / name)
         self.rootfs = self.vm / "rootfs.ext4"
         self.rootfs.write_text("OLD")
         self.stamp_file = self.vm / "rootfs.ext4.buildinfo"
         self.stamp_file.write_text("old-stamp\n")
-        self.stamp = hashlib.sha256(
-            (self.vm / "vm-init.sh").read_bytes() + (self.vm / "Dockerfile").read_bytes()
-        ).hexdigest()
+        self.stamp = rootfs_stamp(self.vm)
 
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
@@ -50,6 +48,7 @@ esac
             bin_dir / "mkfs.ext4",
             """
 cp "$TEST_ROOTFS" "$TEST_DURING"
+cp "$4/usr/local/lib/copilot-wrapper/winsize.py" "$TEST_STAGED_AGENT"
 [ -z "${TEST_MKFS_FAIL:-}" ] || exit 1
 for target; do :; done
 printf NEW > "$target"
@@ -62,6 +61,7 @@ printf NEW > "$target"
             ROOTFS_SIZE_MB="1",
             TEST_ROOTFS=str(self.rootfs),
             TEST_DURING=str(self.root / "during-build"),
+            TEST_STAGED_AGENT=str(self.root / "staged-agent"),
         )
 
     def build(self, **extra):
@@ -98,6 +98,9 @@ printf NEW > "$target"
         self.assertNotEqual(self.rootfs.stat().st_ino, old_inode)
         self.assertEqual(self.stamp_file.read_text(), self.stamp + "\n")
         self.assertEqual(self.leftovers(), [])
+        self.assertEqual(
+            (self.root / "staged-agent").read_bytes(), (VMM_DIR / "winsize.py").read_bytes()
+        )
 
 
 if __name__ == "__main__":

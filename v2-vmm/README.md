@@ -32,6 +32,10 @@ Both versions use Docker for image builds. If needed, an optional
   pass, only to that VM's IP**, then unexports on exit — nothing else is shared.
 - `run.sh` boots one microVM per run, runs Copilot on the console, and reboots the
   guest on exit (which makes Firecracker exit and hands your terminal back).
+- `winsize.py` keeps the guest console in sync when you resize your terminal:
+  `run.sh` forwards each resize over Firecracker's vsock to a small agent that
+  `vm-init.sh` starts in the guest. This needs `python3` on the host; without it
+  the guest keeps the size it booted with.
 - Inside the VM, Copilot can install extra packages on demand with **passwordless
   `sudo` restricted to `apt`/`apt-get`** (`sudo apt-get update && sudo apt-get
   install -y <pkg>`). These installs live only in the running VM and are gone once
@@ -163,13 +167,14 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
   python3 -m unittest discover -s v2-vmm/tests -p 'test_host_smoke.py' -v
 ```
 
-Expected: all three tests pass. One boots a VM, writes a marker through the NFS share,
+Expected: all four tests pass. One boots a VM, writes a marker through the NFS share,
 checks that a file written to `~/.copilot` in the guest is merged back into the
 temporary host config, checks that tricky guest arguments (newlines, empty
 strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
-exiting 7 and checks the launcher returns 7; the last uses an invalid zero-vCPU
+exiting 7 and checks the launcher returns 7; one pushes a 33x111 size over the
+VM's vsock and checks the guest tty is resized and the command gets `SIGWINCH`; the last uses an invalid zero-vCPU
 configuration and checks that the launcher reports VMM failure and returns
-nonzero. If `vm-init.sh` or `Dockerfile` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
+nonzero. If `vm-init.sh`, `Dockerfile` or `winsize.py` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
 (no arguments). After a host reboot, rerun
 `sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
 
