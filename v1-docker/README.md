@@ -57,6 +57,13 @@ Without arguments, it uses the current directory:
 ./run.sh
 ```
 
+**Other agents:** the image also ships Claude Code, Gemini CLI and Codex. Pick one
+with `HARNESS`; each keeps its own auth/state in `~/dev/<harness>_config/`:
+
+```bash
+HARNESS=claude ./run.sh ~/my-project     # also: gemini, codex (default: copilot)
+```
+
 ### 4. (Optional) Create a shell alias
 
 Add to your `~/.bashrc` or `~/.bash_aliases`:
@@ -79,7 +86,7 @@ copilot-wrapper ~/my-project           # uses specific directory
 | Host path | Container path | Purpose |
 |-----------|---------------|---------|
 | Your project directory | `/work/<project-folder>` | Working directory |
-| `~/dev/copilot_config` | `/home/appuser/.copilot` | Copilot CLI auth & config |
+| `~/dev/<harness>_config` | `/home/appuser/.<harness>` | Agent auth & config (`~/dev/copilot_config` → `.copilot` by default) |
 
 On startup, the entrypoint remaps the container user's UID/GID to match yours (`id -u` / `id -g`), so all files written to mounted volumes have correct ownership on the host.
 
@@ -127,7 +134,9 @@ terminal's normal paste (e.g. <kbd>Ctrl/Cmd+Shift+V</kbd>) and needs no special 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Host directory for Copilot CLI auth & config |
+| `HARNESS` | `copilot` | Agent CLI to run: `copilot`, `claude`, `gemini` or `codex` |
+| `AGENT_CONFIG_DIR` | `~/dev/<harness>_config` | Host directory for the agent's auth & config |
+| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Older name for `AGENT_CONFIG_DIR`, Copilot only |
 | `COPILOT_VERSION` | `latest` | Copilot CLI version to install at build time |
 
 ### Examples
@@ -172,6 +181,15 @@ setup instructions. Quick version (from `v1-docker/`):
 
 # Run Copilot with your Godot project
 ./run.sh ~/dev/my-godot-project
+```
+
+## Tests
+
+Launcher tests use a fake `docker` (no Docker daemon or image needed). From the
+repository root:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v1-docker/tests -v
 ```
 
 ## Troubleshooting

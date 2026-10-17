@@ -7,19 +7,33 @@ HOST_WORKDIR=${1:-$(pwd)}
 
 shift 1 || true
 
-HOST_COPILOT_HOME=${HOST_COPILOT_HOME:-"${HOME}/dev/copilot_config"}
+# Which agent CLI to run (see common/harness.sh); all are in the image.
+HARNESS=${HARNESS:-copilot}
+# shellcheck source=../common/harness.sh
+source "${SCRIPT_DIR}/../common/harness.sh"
+if ! harness_load "${HARNESS}" /home/appuser; then
+  echo "Error: unknown HARNESS '${HARNESS}' (supported: ${HARNESSES})" >&2
+  exit 1
+fi
+if [ "${HARNESS}" = copilot ]; then
+  AGENT_CONFIG_DIR=${AGENT_CONFIG_DIR:-${HOST_COPILOT_HOME:-"${HOME}/dev/copilot_config"}}
+else
+  AGENT_CONFIG_DIR=${AGENT_CONFIG_DIR:-"${HOME}/dev/${HARNESS}_config"}
+fi
+[ "$#" -gt 0 ] || set -- "${HARNESS_CMD[@]}"
 WORKDIR_NAME=$(basename "${HOST_WORKDIR}")
 
-mkdir -p "${HOST_COPILOT_HOME}"
+mkdir -p "${AGENT_CONFIG_DIR}"
 
 DOCKER_ARGS=(
   --rm -it
   --add-host host.docker.internal:host-gateway
   -e PUID="$(id -u)" -e PGID="$(id -g)"
   -v "${HOST_WORKDIR}":"/work/${WORKDIR_NAME}"
-  -v "${HOST_COPILOT_HOME}":/home/appuser/.copilot
+  -v "${AGENT_CONFIG_DIR}":"/home/appuser/${HARNESS_CONFIG}"
   -w "/work/${WORKDIR_NAME}"
 )
+for _env in "${HARNESS_ENV[@]}"; do DOCKER_ARGS+=(-e "${_env}"); done
 
 # Clipboard support: instead of exposing the host display to the container, run a
 # tiny host-side bridge that only sets the system clipboard. The container forwards

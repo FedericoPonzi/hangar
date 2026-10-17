@@ -54,9 +54,8 @@ wrapper startup.
 | [`mcps/`](mcps/README.md) | Optional MCP integrations, currently Godot with runtime-specific setup |
 | [`common/`](common/README.md) | Shared clipboard bridge, agent definitions and host setup utilities |
 
-Copilot is the default agent. The Firecracker version can also run Claude Code,
-Gemini CLI or Codex (`HARNESS=claude ./v2-vmm/run.sh`); the Docker version is
-Copilot-only for now.
+Copilot is the default agent. Both versions can also run Claude Code, Gemini CLI
+or Codex: set `HARNESS`, e.g. `HARNESS=claude ./v2-vmm/run.sh ~/project`.
 
 ## Migrating existing commands
 

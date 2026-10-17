@@ -18,7 +18,8 @@ The channel is one-way: the agent can set the clipboard, never read it.
 [`harness.sh`](harness.sh) defines the agent CLIs the wrappers can run (`copilot`,
 `claude`, `gemini`, `codex`): the npm package, the state directory under `$HOME`,
 the default command and any env needed to keep state in that directory. To add a
-harness, add a case there and its npm package to `v2-vmm/Dockerfile`.
+harness, add a case there and its npm package to `v1-docker/Dockerfile` and
+`v2-vmm/Dockerfile`.
 
 ## Docker Engine on Ubuntu
 
