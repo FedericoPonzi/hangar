@@ -64,7 +64,7 @@ if command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 \
     if ! { [ -f "${CLIP_PID}" ] && kill -0 "$(cat "${CLIP_PID}" 2>/dev/null)" 2>/dev/null; }; then
       # 9>&- closes the inherited flock fd in the daemon, otherwise the long-lived
       # daemon would hold the lock forever and hang every future run.sh.
-      setsid "${SCRIPT_DIR}/clip-bridge.py" "${CLIP_SOCK}" >/dev/null 2>&1 9>&- &
+      setsid "${SCRIPT_DIR}/../common/clipboard/clip-bridge.py" "${CLIP_SOCK}" >/dev/null 2>&1 9>&- &
       echo $! > "${CLIP_PID}"
     fi
   ) 9>"${CLIP_LOCK}"
@@ -83,7 +83,7 @@ if command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 \
       -e DISPLAY=:0
       -e COPILOT_CLIP_SOCK=/run/copilot-clip.sock
       -v "${CLIP_SOCK}":/run/copilot-clip.sock
-      -v "${SCRIPT_DIR}/clip-shim":/usr/local/bin/xclip:ro
+      -v "${SCRIPT_DIR}/../common/clipboard/clip-shim":/usr/local/bin/xclip:ro
     )
   else
     echo "run.sh: warning: clipboard bridge socket not ready; copy disabled this run." >&2

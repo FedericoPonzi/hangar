@@ -5,7 +5,10 @@ Listens on a unix socket and pipes anything received into the real system
 clipboard tool. The container only ever sends bytes to copy: it cannot read the
 clipboard, snoop input, or touch the display server.
 
-Usage: clip-bridge.py <socket-path>
+Usage: clip-bridge.py <socket-path> [owner-pid]
+
+With owner-pid, the bridge exits once that process is gone (the Firecracker
+wrapper passes its own PID so a killed launcher can't leak the bridge).
 """
 import os
 import socket
@@ -28,7 +31,17 @@ def pick_writer():
     return None
 
 
-def serve(sock_path, argv):
+def owner_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def serve(sock_path, argv, owner=None):
     if os.path.exists(sock_path):
         os.unlink(sock_path)
     old = os.umask(0o177)  # socket created mode 0600 (owner only)
@@ -38,8 +51,16 @@ def serve(sock_path, argv):
     finally:
         os.umask(old)
     srv.listen(8)
+    if owner is not None:
+        srv.settimeout(1)
     while True:
-        conn, _ = srv.accept()
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            if not owner_alive(owner):
+                return
+            continue
+        conn.settimeout(None)
         # Double-fork: the intermediate child exits immediately (reaped here) and
         # the grandchild is reparented to init, so we never accumulate zombies and
         # don't need SIGCHLD tricks that break subprocess waiting.
@@ -65,12 +86,13 @@ def serve(sock_path, argv):
 
 
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: clip-bridge.py <socket-path>")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: clip-bridge.py <socket-path> [owner-pid]")
     argv = pick_writer()
     if argv is None:
         sys.exit("clip-bridge: no clipboard tool found (wl-copy/xclip/xsel)")
-    serve(sys.argv[1], argv)
+    owner = int(sys.argv[2]) if len(sys.argv) == 3 else None
+    serve(sys.argv[1], argv, owner)
 
 
 if __name__ == "__main__":

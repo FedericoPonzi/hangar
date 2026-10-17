@@ -85,6 +85,7 @@ HOST_UID="1000"
 HOST_GID="1000"
 TERM_ROWS="24"
 TERM_COLS="80"
+CLIPBOARD=""
 declare -a ARGV=()
 
 mkdir -p /run/vm-meta
@@ -102,6 +103,7 @@ if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/host_gid ]       && HOST_GID=$(head -n1 /run/vm-meta/host_gid)
   [ -s /run/vm-meta/term_rows ]      && TERM_ROWS=$(head -n1 /run/vm-meta/term_rows)
   [ -s /run/vm-meta/term_cols ]      && TERM_COLS=$(head -n1 /run/vm-meta/term_cols)
+  [ -s /run/vm-meta/clipboard ]      && CLIPBOARD=$(head -n1 /run/vm-meta/clipboard)
   if [ -f /run/vm-meta/cmd ]; then
     while IFS= read -r -d '' arg; do ARGV+=("$arg"); done < /run/vm-meta/cmd
   fi
@@ -262,9 +264,13 @@ fi
 # only now so a newer forwarded size can't be overwritten by the stty above.
 python3 /usr/local/lib/copilot-wrapper/winsize.py guest vsock:1024 "${CONSOLE}" \
   </dev/null >/dev/null 2>&1 &
+# Copying: /usr/local/bin/xclip is the clip-shim; it reaches the host bridge on
+# vsock port 1025 (must match run.sh). Copilot only tries xclip with a DISPLAY.
+CLIP_ENV=()
+[ "${CLIPBOARD:-}" = 1 ] && CLIP_ENV=("DISPLAY=:0" "COPILOT_CLIP_VSOCK=2:1025")
 # shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
 setsid -w -c gosu appuser \
-  env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" \
+  env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" "${CLIP_ENV[@]}" \
   bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
     bash "${RUN_DIR_GUEST}" "${ARGV[@]}"
 CMD_RC=$?

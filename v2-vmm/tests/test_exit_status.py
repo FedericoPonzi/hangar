@@ -40,12 +40,12 @@ class LauncherFixture(unittest.TestCase):
         # Only the device precondition is substituted; execute the full launcher.
         launcher = (VMM_DIR / "run.sh").read_text()
         (self.vm / "run.sh").write_text(launcher.replace("/dev/kvm", str(kvm)))
-        for name in (
+        test_host_smoke.copy_sources(self.vm, (
             *test_host_smoke.ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "stop.sh",
-        ):
-            shutil.copyfile(VMM_DIR / name, self.vm / name)
+            "../common/clipboard/clip-bridge.py",
+        ))
         stamp = test_host_smoke.rootfs_stamp(self.vm)
         self.expected_stamp = stamp
         (self.vm / "rootfs.ext4.buildinfo").write_text(stamp + "\n")
@@ -84,7 +84,10 @@ esac
             """
 [ -z "${TEST_MKFS_LOG:-}" ] || printf '%s\\n' "$*" >> "$TEST_MKFS_LOG"
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-d" ] && [ -f "$2/cmd" ]; then cp "$2/cmd" "$TEST_META_CMD"; fi
+  if [ "$1" = "-d" ] && [ -f "$2/cmd" ]; then
+    cp "$2/cmd" "$TEST_META_CMD"
+    [ -z "${TEST_META_DIR:-}" ] || cp -a "$2/." "$TEST_META_DIR"
+  fi
   shift
 done
 """,
@@ -140,6 +143,44 @@ while True:
         log.write(line + "\\n")
     if line == expect:
         break
+PY
+fi
+if [ -n "${TEST_FC_CLIP_SEND:-}" ]; then
+  # Act as the guest: Firecracker maps guest vsock port 1025 to <uds>_1025 in our cwd.
+  python3 - "$TEST_FC_CLIP_SEND" "$TEST_FC_CLIP_OUT" "$TEST_FC_CLIP_FDS" <<'PY'
+import os, socket, sys, time
+text, out, fds = sys.argv[1:]
+deadline = time.monotonic() + 5
+while not os.path.exists("vsock.sock_1025"):
+    if time.monotonic() > deadline:
+        sys.exit("no clipboard bridge listening on vsock.sock_1025")
+    time.sleep(0.02)
+with open(fds, "w") as log:
+    for proc in os.listdir("/proc"):
+        try:
+            cmdline = open(f"/proc/{proc}/cmdline", "rb").read().split(b"\\0")
+        except OSError:
+            continue
+        # Only this run's bridge: other hosts' bridges (e.g. v1 Docker) may be running.
+        try:
+            same_run = os.readlink(f"/proc/{proc}/cwd") == os.getcwd()
+        except OSError:
+            continue
+        if same_run and any(arg.endswith(b"clip-bridge.py") for arg in cmdline):
+            log.write(f"pid {proc}\\n")
+            for fd in os.listdir(f"/proc/{proc}/fd"):
+                try:
+                    log.write(os.readlink(f"/proc/{proc}/fd/{fd}") + "\\n")
+                except OSError:
+                    pass
+client = socket.socket(socket.AF_UNIX)
+client.connect("vsock.sock_1025")
+client.sendall(text.encode())
+client.close()
+while not os.path.exists(out):
+    if time.monotonic() > deadline + 5:
+        sys.exit("clipboard text never reached the host tool")
+    time.sleep(0.02)
 PY
 fi
 if [ "$TEST_FC_WAIT" = "1" ]; then

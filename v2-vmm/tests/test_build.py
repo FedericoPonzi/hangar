@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from test_exit_status import VMM_DIR, LauncherFixture
-from test_host_smoke import ROOTFS_SOURCES, rootfs_stamp
+from test_host_smoke import ROOTFS_SOURCES, copy_sources, rootfs_stamp
 
 write_command = LauncherFixture.write_command
 
@@ -18,8 +18,7 @@ class BuildTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.vm = self.root / "vm"
         self.vm.mkdir()
-        for name in ("build.sh", *ROOTFS_SOURCES):
-            shutil.copy2(VMM_DIR / name, self.vm / name)
+        copy_sources(self.vm, ("build.sh", *ROOTFS_SOURCES))
         self.rootfs = self.vm / "rootfs.ext4"
         self.rootfs.write_text("OLD")
         self.stamp_file = self.vm / "rootfs.ext4.buildinfo"
@@ -49,6 +48,7 @@ esac
             """
 cp "$TEST_ROOTFS" "$TEST_DURING"
 cp "$4/usr/local/lib/copilot-wrapper/winsize.py" "$TEST_STAGED_AGENT"
+cp "$4/usr/local/bin/xclip" "$TEST_STAGED_SHIM"
 [ -z "${TEST_MKFS_FAIL:-}" ] || exit 1
 for target; do :; done
 printf NEW > "$target"
@@ -62,6 +62,7 @@ printf NEW > "$target"
             TEST_ROOTFS=str(self.rootfs),
             TEST_DURING=str(self.root / "during-build"),
             TEST_STAGED_AGENT=str(self.root / "staged-agent"),
+            TEST_STAGED_SHIM=str(self.root / "staged-shim"),
         )
 
     def build(self, **extra):
@@ -101,6 +102,9 @@ printf NEW > "$target"
         self.assertEqual(
             (self.root / "staged-agent").read_bytes(), (VMM_DIR / "winsize.py").read_bytes()
         )
+        shim = self.root / "staged-shim"
+        self.assertEqual(shim.read_bytes(), (VMM_DIR / "../common/clipboard/clip-shim").read_bytes())
+        self.assertTrue(os.access(shim, os.X_OK))
 
 
 if __name__ == "__main__":

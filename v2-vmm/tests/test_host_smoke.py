@@ -12,8 +12,22 @@ import unittest
 
 VMM_DIR = Path(__file__).resolve().parents[1]
 
-# Sources baked into the rootfs; their hash is the rootfs stamp (see build.sh).
-ROOTFS_SOURCES = ("vm-init.sh", "Dockerfile", "winsize.py")
+# Sources baked into the rootfs, relative to v2-vmm/; their hash is the rootfs
+# stamp (see build.sh).
+ROOTFS_SOURCES = (
+    "vm-init.sh",
+    "Dockerfile",
+    "winsize.py",
+    "../common/clipboard/clip-shim",
+)
+
+
+def copy_sources(dest_vm, names):
+    """Copy v2-vmm-relative files into a fixture launcher dir, keeping layout."""
+    for name in names:
+        target = Path(dest_vm) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(VMM_DIR / name, target)
 
 
 def load_winsize():
@@ -116,21 +130,29 @@ class HostSmokeTests(unittest.TestCase):
         locks.mkdir(parents=True, exist_ok=True)
         (vm / "run").mkdir()
         (vm / "run" / "locks").symlink_to(locks, target_is_directory=True)
-        for name in (
+        copy_sources(vm, (
             "run.sh",
             "stop.sh",
             *ROOTFS_SOURCES,
             "firecracker.config.template.json",
-        ):
-            shutil.copyfile(VMM_DIR / name, vm / name)
+            "../common/clipboard/clip-bridge.py",
+        ))
         for name in ("rootfs.ext4", "rootfs.ext4.buildinfo", "vmlinux", "firecracker"):
             (vm / name).symlink_to(VMM_DIR / name)
 
+        # Stand-in host clipboard: the guest's `xclip` must land here via vsock.
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        (fake_bin / "wl-copy").write_text(
+            f"#!/bin/sh\ncat > '{project}/clip-tmp' && mv '{project}/clip-tmp' '{project}/clip-out'\n"
+        )
+        (fake_bin / "wl-copy").chmod(0o755)
         env = {
             key: os.environ[key]
             for key in ("PATH", "HOME", "TERM")
             if key in os.environ
         }
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '/usr/bin:/bin')}"
         env.update(
             NO_AUTO_SETUP="1",
             AUTO_TEARDOWN="0",
@@ -156,6 +178,7 @@ class HostSmokeTests(unittest.TestCase):
                         "stat -f -c %T / > root-fstype; "
                         "echo rw > /var/tmp/root-write && cat /var/tmp/root-write > root-write; "
                         "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
+                        "printf 'clip ✓' | xclip -selection clipboard; "
                         "printf '%s\\0' \"$@\" > argv-out; "
                         f"exit {guest_status}",
                         "sh",
@@ -222,6 +245,10 @@ class HostSmokeTests(unittest.TestCase):
                     (rootfs_before.st_ino, rootfs_before.st_mtime_ns),
                 )
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
+                deadline = time.monotonic() + 10
+                while not (project / "clip-out").exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertEqual((project / "clip-out").read_text(), "clip ✓")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
                 self.assertEqual((project / "argv-out").read_bytes(), expected)
                 if resize:

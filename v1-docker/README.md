@@ -95,10 +95,10 @@ clipboard, snoop keystrokes, and screenshot), the wrapper opens only a one-way
 copilot (container)  ──spawn──>  xclip shim  ──unix socket──>  host bridge  ──>  wl-copy
 ```
 
-- A tiny `xclip` shim ([`clip-shim`](clip-shim)) is mounted into the container. Copilot
+- A tiny `xclip` shim ([`clip-shim`](../common/clipboard/clip-shim)) is mounted into the container. Copilot
   invokes it to copy; it forwards the text over a bind-mounted unix socket. The container
   gets **no display access** — the socket can only set the clipboard, nothing else.
-- A host-side daemon ([`clip-bridge.py`](clip-bridge.py)) listens on that socket and pipes
+- A host-side daemon ([`clip-bridge.py`](../common/clipboard/clip-bridge.py)) listens on that socket and pipes
   whatever it receives into your real clipboard tool (`wl-copy`, falling back to
   `xclip`/`xsel`).
 
@@ -152,8 +152,8 @@ HOST_COPILOT_HOME=~/my-copilot-config \
 | `entrypoint.sh` | UID/GID remapping, then drops to non-root user  |
 | `build.sh` | `docker build` wrapper |
 | `run.sh` | `docker run` wrapper with proper mounts |
-| `clip-bridge.py` | Host-side clipboard bridge daemon (started by `run.sh`) |
-| `clip-shim` | In-container `xclip` replacement that forwards copies to the bridge |
+| [`../common/clipboard/clip-bridge.py`](../common/clipboard/clip-bridge.py) | Host-side clipboard bridge daemon (started by `run.sh`) |
+| [`../common/clipboard/clip-shim`](../common/clipboard/clip-shim) | In-container `xclip` replacement that forwards copies to the bridge |
 | [`../common/install-docker-ubuntu.sh`](../common/install-docker-ubuntu.sh) | Optional: installs Docker Engine on Ubuntu |
 
 ## Godot Integration

@@ -1,0 +1,23 @@
+#!/bin/sh
+# Container/VM-side `xclip` replacement for copilot-wrapper.
+# Copilot invokes `xclip -selection clipboard` and pipes the text to copy on
+# stdin. We ignore the args and forward stdin to the host clipboard bridge:
+# over vsock when COPILOT_CLIP_VSOCK=<cid>:<port> is set (Firecracker guest),
+# otherwise over the mounted unix socket (Docker). One-way only: this can set
+# the clipboard, nothing else.
+exec python3 -c '
+import os, socket, sys
+vsock = os.environ.get("COPILOT_CLIP_VSOCK")
+if vsock:
+    try:
+        cid, port = (int(part) for part in vsock.split(":"))
+    except ValueError:
+        sys.exit(f"xclip shim: bad COPILOT_CLIP_VSOCK {vsock!r} (want <cid>:<port>)")
+    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    s.connect((cid, port))
+else:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.environ.get("COPILOT_CLIP_SOCK", "/run/copilot-clip.sock"))
+s.sendall(sys.stdin.buffer.read())
+s.shutdown(socket.SHUT_WR)
+'

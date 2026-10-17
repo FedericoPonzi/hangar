@@ -48,6 +48,7 @@ MEM_MIB=${MEM_MIB:-2048}
 # pays for what the guest actually writes; discarded when the VM exits).
 SCRATCH_MB=${SCRATCH_MB:-8192}
 COPILOT_DNS=${COPILOT_DNS:-8.8.8.8}
+CLIP_DIR="${SCRIPT_DIR}/../common/clipboard"
 
 # QUIET (default ON; set QUIET=0 to opt out) -> suppress kernel boot/shutdown spam
 #   (adds `quiet loglevel=0` to the kernel cmdline), Firecracker's own operational
@@ -59,6 +60,9 @@ COPILOT_DNS=${COPILOT_DNS:-8.8.8.8}
 #   IF the host config dir was non-empty when the VM started. The very first time
 #   you authenticate (host config empty), or when argv contains an auth/login word,
 #   it IS written back so the login persists. By default everything is merged back.
+# CLIPBOARD (default ON; set CLIPBOARD=0 to opt out) -> let the guest copy text to
+#   your host clipboard: its `xclip` forwards over vsock to clip-bridge.py, which
+#   pipes into wl-copy/xclip/xsel. One-way: the guest can never read your clipboard.
 # AUTO_TEARDOWN (default OFF; set AUTO_TEARDOWN=1 to opt in) -> when the LAST microVM
 #   exits, tear the shared per-host-boot infra (NFS server + bridge/tap/NAT) back
 #   down. Default OFF keeps it up so subsequent runs skip the (sudo) setup; it all
@@ -68,6 +72,8 @@ QUIET=${QUIET-1}
 case "${QUIET}" in 0|false|no|off|"") QUIET="" ;; *) QUIET=1 ;; esac
 CONFIG_READONLY=${CONFIG_READONLY-}
 case "${CONFIG_READONLY}" in 0|false|no|off|"") CONFIG_READONLY="" ;; *) CONFIG_READONLY=1 ;; esac
+CLIPBOARD=${CLIPBOARD-1}
+case "${CLIPBOARD}" in 0|false|no|off|"") CLIPBOARD="" ;; *) CLIPBOARD=1 ;; esac
 AUTO_TEARDOWN=${AUTO_TEARDOWN-}
 case "${AUTO_TEARDOWN}" in 1|true|yes|on) AUTO_TEARDOWN=1 ;; *) AUTO_TEARDOWN="" ;; esac
 if [ -n "${QUIET}" ]; then BOOT_EXTRA="quiet loglevel=0 "; else BOOT_EXTRA=""; fi
@@ -133,7 +139,7 @@ esac
 #
 # Stamp of the guest-baked sources; used both here (rebuild-if-stale) and as a
 # hard precondition further down.
-source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" "${CLIP_DIR}/clip-shim" 2>/dev/null | sha256sum | cut -d' ' -f1; }
 EXPECTED_STAMP=$(source_stamp)
 
 ensure_prereqs() {
@@ -144,14 +150,14 @@ ensure_prereqs() {
     echo "==> Firecracker binary/kernel missing — running install-firecracker.sh"
     "${SCRIPT_DIR}/install-firecracker.sh" || die "install-firecracker.sh failed."
   fi
-  # 2. Root filesystem (build if missing OR stale vs vm-init.sh/Dockerfile/winsize.py).
+  # 2. Root filesystem (build if missing OR stale vs the guest-baked sources).
   local have_stamp=""
   [ -f "${ROOTFS}.buildinfo" ] && have_stamp=$(cat "${ROOTFS}.buildinfo" 2>/dev/null)
   if [ ! -f "${ROOTFS}" ]; then
     echo "==> rootfs.ext4 missing — building it (./build.sh; this takes a few minutes)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   elif [ "${have_stamp}" != "${EXPECTED_STAMP}" ]; then
-    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile/winsize.py changed) — rebuilding (./build.sh)"
+    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile/winsize.py/clip-shim changed) — rebuilding (./build.sh)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   fi
   # 3. Host networking: bridge + tap pool (gone after each host reboot).
@@ -197,14 +203,14 @@ fi
 # --- Preconditions ---------------------------------------------------------
 [ -f "${ROOTFS}" ]   || die "rootfs not found (${ROOTFS}). Run ./build.sh first."
 # Refuse to boot a stale rootfs. build.sh stamps rootfs.ext4 with a hash of the
-# guest-baked sources (vm-init.sh + Dockerfile + winsize.py); if you changed any and did
+# guest-baked sources (vm-init.sh, Dockerfile, winsize.py, clip-shim); if you changed any and did
 # not rebuild, the boot would silently use the OLD guest init. (Auto-setup above
 # normally rebuilds for you; this guards the NO_AUTO_SETUP path.)
 ROOTFS_STAMP_FILE="${ROOTFS}.buildinfo"
 if [ ! -f "${ROOTFS_STAMP_FILE}" ]; then
   die "rootfs.ext4 has no build stamp — it was built by an older build.sh. Rebuild it: ./build.sh"
 elif [ "$(cat "${ROOTFS_STAMP_FILE}" 2>/dev/null)" != "${EXPECTED_STAMP}" ]; then
-  die "rootfs.ext4 is STALE: vm-init.sh, the Dockerfile or winsize.py changed since it was built. Rebuild it: ./build.sh"
+  die "rootfs.ext4 is STALE: vm-init.sh, the Dockerfile, winsize.py or clip-shim changed since it was built. Rebuild it: ./build.sh"
 fi
 [ -f "${KERNEL}" ]   || die "kernel not found (${KERNEL}). Run ./install-firecracker.sh."
 [ -x "${FC_BIN}" ]   || die "firecracker binary not found (${FC_BIN}). Run ./install-firecracker.sh."
@@ -356,6 +362,10 @@ cleanup() {
     kill "${WINSIZE_PID}" 2>/dev/null || true
     wait "${WINSIZE_PID}" 2>/dev/null || true
   fi
+  if [ -n "${CLIP_PID:-}" ]; then
+    kill "${CLIP_PID}" 2>/dev/null || true
+    wait "${CLIP_PID}" 2>/dev/null || true
+  fi
   if [ -f "${CONFIG_DISK}" ]; then
     if [ -n "${CONFIG_READONLY:-}" ] && [ -n "${CONFIG_PREEXISTING:-}" ] && [ -z "${CONFIG_FORCE_WRITEBACK:-}" ]; then
       # Host was already authenticated at launch and the user asked for read-only
@@ -451,6 +461,14 @@ case "${TERM_ROWS}" in ''|*[!0-9]*) TERM_ROWS=24 ;; esac
 case "${TERM_COLS}" in ''|*[!0-9]*) TERM_COLS=80 ;; esac
 printf '%s\n' "${TERM_ROWS}"               > "${META_SRC}/term_rows"
 printf '%s\n' "${TERM_COLS}"               > "${META_SRC}/term_cols"
+# Host clipboard bridge (see CLIPBOARD above); the guest's xclip only targets it
+# when this flag is set.
+CLIP_TOOL=""
+if [ -n "${CLIPBOARD}" ] && command -v python3 >/dev/null 2>&1; then
+  CLIP_TOOL=$(command -v wl-copy || command -v xclip || command -v xsel || true)
+  [ -n "${CLIP_TOOL}" ] || say "==> Clipboard: no wl-copy/xclip/xsel on the host — copying from the VM is disabled"
+fi
+[ -z "${CLIP_TOOL}" ] || printf '1\n' > "${META_SRC}/clipboard"
 # Command argv, NUL-terminated (args can't contain NUL, so this is lossless even
 # for newlines). Empty file => guest default command.
 : > "${META_SRC}/cmd"
@@ -510,6 +528,15 @@ else
   ( cd "${RUN_DIR}" && exec "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" ) <&3 &
 fi
 FC_PID=$!
+# Guest vsock port 1025 reaches the host as <uds_path>_1025 (port must match
+# vm-init.sh). setsid: Ctrl-C must not kill an in-flight copy or the clipboard
+# owner wl-copy/xclip leave behind; the bridge exits on its own once we're gone.
+CLIP_PID=""
+if [ -n "${CLIP_TOOL}" ]; then
+  ( exec {fd}>&- 3<&-; cd "${RUN_DIR}" && exec setsid python3 "${CLIP_DIR}/clip-bridge.py" vsock.sock_1025 "$$" ) \
+    </dev/null >/dev/null 2>&1 &
+  CLIP_PID=$!
+fi
 # Forward live terminal resizes to the guest (winsize.py; port must match vm-init.sh).
 # Optional: without python3 the guest just keeps the size it booted with.
 WINSIZE_PID=""

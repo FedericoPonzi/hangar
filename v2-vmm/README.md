@@ -40,6 +40,12 @@ Both versions use Docker for image builds. If needed, an optional
   cost doesn't grow with the image). `vm-init.sh` overlays it with a fresh, sparse
   per-run scratch disk (`SCRATCH_MB`), so guest writes never touch the shared
   image and are discarded when the VM exits.
+- Copying in Copilot lands on your **host clipboard**. The guest's `xclip` is the
+  shared [clip-shim](../common/clipboard/clip-shim); it sends the text over vsock
+  to [clip-bridge.py](../common/clipboard/clip-bridge.py), which `run.sh` starts
+  per VM and which pipes into `wl-copy` (or `xclip`/`xsel`). It's one-way: the
+  guest can't read your clipboard or reach your display. Needs `python3` and one
+  of those tools on the host; otherwise `run.sh` notes it and carries on.
 - Inside the VM, Copilot can install extra packages on demand with **passwordless
   `sudo` restricted to `apt`/`apt-get`** (`sudo apt-get update && sudo apt-get
   install -y <pkg>`). These installs live only in the running VM and are gone once
@@ -113,6 +119,7 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 | `SCRATCH_MB` | `8192` | Guest-writable space on top of the read-only rootfs (sparse; discarded on exit). |
 | `TAP_POOL_SIZE` | `8` | Max concurrent VMs (must match `setup-net.sh`). |
 | `QUIET` | `1` | Hide kernel/Firecracker boot spam (`QUIET=0` for verbose). |
+| `CLIPBOARD` | `1` | Set to `0` to stop the VM from copying to the host clipboard. |
 | `CONFIG_READONLY` | off | Set to `1` to skip writing Copilot state back when the config dir was already non-empty (auth/login commands and first login still persist). |
 | `AUTO_TEARDOWN` | off | Tear down networking + NFS when the last VM exits, instead of leaving them up. |
 | `NO_AUTO_SETUP` | unset | Don't auto-run install/build/setup; manage each step yourself. |
@@ -175,12 +182,13 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 Expected: all four tests pass. One boots a VM, writes a marker through the NFS share,
 checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
 checks that a file written to `~/.copilot` in the guest is merged back into the
-temporary host config, checks that tricky guest arguments (newlines, empty
+temporary host config, checks that `xclip` in the guest reaches a stand-in
+host `wl-copy`, checks that tricky guest arguments (newlines, empty
 strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
 exiting 7 and checks the launcher returns 7; one pushes a 33x111 size over the
 VM's vsock and checks the guest tty is resized and the command gets `SIGWINCH`; the last uses an invalid zero-vCPU
 configuration and checks that the launcher reports VMM failure and returns
-nonzero. If `vm-init.sh`, `Dockerfile` or `winsize.py` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
+nonzero. If `vm-init.sh`, `Dockerfile`, `winsize.py` or `common/clipboard/clip-shim` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
 (no arguments). After a host reboot, rerun
 `sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
 

@@ -1,5 +1,18 @@
 # Shared host utilities
 
+## Clipboard bridge
+
+[`clipboard/`](clipboard) lets the agent copy text to your host clipboard
+without any display access. Both wrappers use it:
+
+- `clip-bridge.py` runs on the host, listens on a unix socket, and pipes what it
+  receives into `wl-copy` (or `xclip`/`xsel`).
+- `clip-shim` is installed as `xclip` inside the container or VM. It forwards
+  stdin to the bridge over a unix socket (`COPILOT_CLIP_SOCK`, Docker) or over
+  vsock (`COPILOT_CLIP_VSOCK=<cid>:<port>`, Firecracker).
+
+The channel is one-way: the agent can set the clipboard, never read it.
+
 ## Docker Engine on Ubuntu
 
 Both runtime implementations use Docker to build their images. If Docker is not
