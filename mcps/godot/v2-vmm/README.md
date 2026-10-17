@@ -10,25 +10,29 @@ difference: the VM reaches the host over the Firecracker bridge gateway IP
 
 ## Quick Start
 
+All commands below run from the repository root. Install Node.js >= 18 with npm
+and Godot on the host, and check the [v2 requirements](../../../v2-vmm/README.md)
+first. See the [Godot overview](../README.md) before switching runtime variants.
+
 ```bash
 # 1. One-time: install deps and register the MCP server in your Copilot config
-./godot/install-mcp.sh
+./mcps/godot/v2-vmm/install-mcp.sh
 
 # 2. Bring the wrapper's networking up once (creates the fcbr0 bridge), then start
-#    the MCP server on the host (leave it running). Running ./run.sh once also
+#    the MCP server on the host (leave it running). Running ./v2-vmm/run.sh once also
 #    creates the bridge.
-sudo ./setup-net.sh
-./godot/start-mcp.sh /opt/godot/godot      # or just ./start-mcp.sh if godot is on PATH
+sudo ./v2-vmm/setup-net.sh
+./mcps/godot/v2-vmm/start-mcp.sh /opt/godot/godot  # omit the argument if godot is on PATH
 
 # 3. In another terminal, run Copilot on your Godot project
-./run.sh ~/dev/my-godot-project
+./v2-vmm/run.sh ~/dev/my-godot-project
 ```
 
 Copilot inside the VM now has the Godot MCP tools available.
 
-> `start-mcp.sh` opens the host firewall for tcp/4873 on the `fcbr0` bridge, so the
+> The v2 `start-mcp.sh` opens the host firewall for tcp/4873 on the `fcbr0` bridge, so the
 > bridge must exist first. If you start it before the bridge is up it warns and adds
-> no rule — just restart it after `./run.sh` / `sudo ./setup-net.sh`.
+> no rule — just restart it after `./v2-vmm/run.sh` / `sudo ./v2-vmm/setup-net.sh`.
 
 ## How it works
 
@@ -58,7 +62,7 @@ HOST                                   FIRECRACKER microVM
 
 ```bash
 mkdir -p ~/dev/my-godot-project/.github
-cp godot/copilot-instructions.md ~/dev/my-godot-project/.github/copilot-instructions.md
+cp mcps/godot/v2-vmm/copilot-instructions.md ~/dev/my-godot-project/.github/copilot-instructions.md
 ```
 
 ## Configuration
@@ -74,12 +78,14 @@ cp godot/copilot-instructions.md ~/dev/my-godot-project/.github/copilot-instruct
 ## Troubleshooting
 
 - **Tools don't appear in Copilot** — check `~/dev/copilot_config/mcp-config.json`
-  has a `godot` entry under `mcpServers`; re-run `./install-mcp.sh`. The config is
-  read into the VM at boot, so start a fresh `run.sh` after changes.
+  has a `godot` entry under `mcpServers`; re-run
+  `./mcps/godot/v2-vmm/install-mcp.sh`. The config is read into the VM at boot,
+  so start a fresh `./v2-vmm/run.sh` after changes.
 - **Connection refused from the VM** — make sure `start-mcp.sh` is still running
-  and that networking is up (`sudo ./setup-net.sh`, or just run `./run.sh` once).
+  and that networking is up (`sudo ./v2-vmm/setup-net.sh`, or just run
+  `./v2-vmm/run.sh` once).
   Test from the host: `curl -i http://172.16.0.1:4873/mcp` should not be refused.
-- **Godot not found** — pass the path: `./start-mcp.sh /opt/godot/godot`.
+- **Godot not found** — pass the path: `./mcps/godot/v2-vmm/start-mcp.sh /opt/godot/godot`.
 - **Stale firewall rule** — `start-mcp.sh` removes its rule on exit, but a hard
   kill can leave it. Remove manually with:
   `sudo iptables -D INPUT -i fcbr0 -s 172.16.0.0/24 -p tcp --dport 4873 -j ACCEPT`

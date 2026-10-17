@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# stop.sh — force-quit running copilot-wrapper-v2 microVMs.
+# stop.sh — force-quit running v2-vmm microVMs.
 #
 #   ./stop.sh            # stop ALL running instances
 #   ./stop.sh 0          # stop only the VM in slot 0
@@ -77,7 +77,7 @@ for f in "${files[@]}"; do
 done
 
 if [ "${found}" -eq 0 ]; then
-  echo "No running copilot-wrapper-v2 VMs found."
+  echo "No running v2-vmm VMs found."
 else
   echo "Done. (run.sh will finish its own cleanup — NFS unexport, config merge.)"
   echo "Tip: if your terminal looks garbled after a SIGKILL, run:  reset"

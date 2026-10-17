@@ -4,8 +4,7 @@
 # - Adds your user to the docker group so you can run docker without sudo (requires logout/login).
 #
 # Usage:
-#   chmod +x install-docker-ubuntu.sh
-#   ./install-docker-ubuntu.sh
+#   ./common/install-docker-ubuntu.sh   # from the repository root
 #
 # Run as a normal user (script will use sudo where needed). If you run as root, it will not call sudo.
 

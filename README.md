@@ -1,181 +1,81 @@
-# Copilot CLI in Docker
+# Copilot Wrapper
 
-A containerized [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/cli-getting-started) environment. Authenticate once inside the container and the credentials persist across runs — no GitHub login needed on the host.
+Run GitHub Copilot CLI in an isolated development environment, with tools and
+authentication kept separate from your host installation. This repository
+contains two implementations and optional host-side MCP integrations.
 
-## What's Inside
+| Implementation | Runtime | Project access | Requirements |
+|----------------|---------|----------------|--------------|
+| [v1 Docker](v1-docker/README.md) | Docker container | Bind mount | Docker Engine |
+| [v2 VMM](v2-vmm/README.md) | Firecracker microVM with a separate guest kernel | NFS live mount | Linux, accessible KVM, Docker for builds, host networking and NFS setup |
 
-- **Node.js 20** (slim) with `@github/copilot` installed globally
-- **GitHub CLI** (`gh`) for authentication
-- **Git** for version control
-- Runs as a **non-root user** with UID/GID mapped to your host user, so files created in mounted directories have correct ownership
-- Copilot can install extra packages on demand with **passwordless `sudo` restricted to `apt`/`apt-get`** (e.g. `sudo apt-get update && sudo apt-get install -y <pkg>`). These installs are ephemeral and are lost when the container is removed.
+V1 is the simpler starting point. V2 is experimental: it provides a separate
+guest kernel but has additional host setup and outstanding persistence and
+lifecycle limitations. This reorganization does not resolve those limitations.
+Both implementations give the agent writable access to the project you pass;
+neither is a backup or a disposable copy of your working tree.
 
-## Quick Start
+## Quick start
 
-### 1. Build the image
+Run these commands from the repository root, replacing `~/my-project` with your
+project directory.
 
-```bash
-./build.sh                         # latest copilot version
-./build.sh 1.2.3                   # specific version
-```
-
-Re-run `build.sh` at any time to update Copilot CLI and other packages to the latest versions.
-
-### 2. Authenticate (first time only)
-
-```bash
-./run.sh ~/my-project copilot auth login --device
-```
-
-Follow the device-flow prompts. Credentials are saved to host-side volumes and reused on future runs.
-
-### 3. Use Copilot
+### Docker
 
 ```bash
-./run.sh ~/my-project
-./run.sh ~/my-project copilot suggest "write a bash script that finds large files"
+./v1-docker/build.sh
+./v1-docker/run.sh ~/my-project copilot auth login --device
+./v1-docker/run.sh ~/my-project
 ```
 
-If you omit the command, it defaults to:
+See the [Docker README](v1-docker/README.md) for configuration, clipboard support,
+and troubleshooting.
+
+### Firecracker microVM
+
+First check the [v2 requirements and setup](v2-vmm/README.md). The launcher
+auto-provisions missing components and prompts for `sudo` for host setup:
 
 ```bash
-copilot --banner
+./v2-vmm/run.sh ~/my-project copilot auth login --device
+./v2-vmm/run.sh ~/my-project
 ```
 
-Without arguments, it uses the current directory:
+The optional [Ubuntu Docker installer](common/README.md) can install Docker for
+either implementation. It is a host administration script, not part of normal
+wrapper startup.
+
+## Repository layout
+
+| Directory | Purpose |
+|-----------|---------|
+| [`v1-docker/`](v1-docker/README.md) | Docker image, launcher, and clipboard bridge |
+| [`v2-vmm/`](v2-vmm/README.md) | Firecracker image, launcher, and host network/NFS helpers |
+| [`mcps/`](mcps/README.md) | Optional MCP integrations, currently Godot with runtime-specific setup |
+| [`common/`](common/README.md) | Shared host setup utilities |
+
+Copilot is the currently packaged agent. Support for other harnesses, such as
+Claude, Gemini, or Codex, is a future direction, not an implemented capability.
+
+## Migrating existing commands
+
+The old paths have moved; there are no compatibility shims:
+
+| Previous path | New path |
+|---------------|----------|
+| Root `build.sh`, `run.sh`, and Docker helpers | `v1-docker/` |
+| `copilot-wrapper-v2/` | `v2-vmm/` |
+| `godot/` | `mcps/godot/v1-docker/` |
+| `copilot-wrapper-v2/godot/` | `mcps/godot/v2-vmm/` |
+| `docker.sh` | `common/install-docker-ubuntu.sh` |
+
+Update aliases and automation to use the new paths, for example:
 
 ```bash
-./run.sh
+alias copilot-wrapper='/absolute/path/to/copilot-wrapper/v1-docker/run.sh'
+alias copilot-vm='/absolute/path/to/copilot-wrapper/v2-vmm/run.sh'
 ```
 
-### 4. (Optional) Create a shell alias
-
-Add to your `~/.bashrc` or `~/.bash_aliases`:
-
-```bash
-alias copilot-wrapper='/absolute/path/to/run.sh'
-```
-
-Then reload with `source ~/.bashrc`. Now you can run from any directory:
-
-```bash
-copilot-wrapper                        # uses current directory
-copilot-wrapper ~/my-project           # uses specific directory
-```
-
-## How It Works
-
-`run.sh` starts a container with two bind-mounts:
-
-| Host path | Container path | Purpose |
-|-----------|---------------|---------|
-| Your project directory | `/work/<project-folder>` | Working directory |
-| `~/dev/copilot_config` | `/home/appuser/.copilot` | Copilot CLI auth & config |
-
-On startup, the entrypoint remaps the container user's UID/GID to match yours (`id -u` / `id -g`), so all files written to mounted volumes have correct ownership on the host.
-
-## Clipboard (copy to host clipboard)
-
-Copying from Copilot to your **host** clipboard works through a small **clipboard bridge**.
-Copilot CLI's clipboard backend needs an X11/Wayland display, which a container doesn't
-have. Rather than expose your display to the container (which would also let it read the
-clipboard, snoop keystrokes, and screenshot), the wrapper opens only a one-way
-"set clipboard text" channel:
-
-```
-copilot (container)  ──spawn──>  xclip shim  ──unix socket──>  host bridge  ──>  wl-copy
-```
-
-- A tiny `xclip` shim ([`clip-shim`](clip-shim)) is mounted into the container. Copilot
-  invokes it to copy; it forwards the text over a bind-mounted unix socket. The container
-  gets **no display access** — the socket can only set the clipboard, nothing else.
-- A host-side daemon ([`clip-bridge.py`](clip-bridge.py)) listens on that socket and pipes
-  whatever it receives into your real clipboard tool (`wl-copy`, falling back to
-  `xclip`/`xsel`).
-
-`run.sh` starts the bridge automatically on first use and **reuses** it afterwards (a
-per-user daemon guarded by an `flock`; it forks per connection, so multiple
-`copilot-wrapper` instances copying at once all work). It is **shut down automatically
-once the last `copilot-wrapper` exits**. No systemd unit, no manual setup.
-
-Requirements / notes:
-
-- A host clipboard tool is required. On Wayland install **wl-clipboard**
-  (`sudo apt install wl-clipboard`); on X11 `xclip` or `xsel` works. If none is found,
-  `run.sh` prints a hint and copy is simply disabled (nothing else breaks).
-- The bridge listens on a `0600` socket in `$XDG_RUNTIME_DIR` (your user only).
-- Terminals that natively honor the [OSC 52 escape sequence](https://chromium.googlesource.com/apps/libapps/+/HEAD/hterm/doc/ControlSequences.md#osc-52)
-  (iTerm2, WezTerm, kitty, Ghostty, Alacritty, Windows Terminal, …) also copy without the
-  bridge, since Copilot emits OSC 52 too. **GNOME VTE terminals (GNOME Terminal, Terminator,
-  Tilix) ignore OSC 52**, which is why the bridge is the reliable path there.
-
-This covers copy **out** of Copilot. Pasting host-copied text **into** Copilot uses your
-terminal's normal paste (e.g. <kbd>Ctrl/Cmd+Shift+V</kbd>) and needs no special setup.
-
-## Configuration
-
-### Environment Variables
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Host directory for Copilot CLI auth & config |
-| `COPILOT_VERSION` | `latest` | Copilot CLI version to install at build time |
-
-### Examples
-
-```bash
-# Build with a specific copilot version
-COPILOT_VERSION=1.0.5 ./build.sh
-
-# Use custom config directory
-HOST_COPILOT_HOME=~/my-copilot-config \
-  ./run.sh ~/project
-
-# Pass extra commands
-./run.sh ~/project bash   # drop into a shell
-```
-
-## Files
-
-| File | Description |
-|------|-------------|
-| `Dockerfile` | Image definition: Node.js + gh + Copilot CLI |
-| `entrypoint.sh` | UID/GID remapping, then drops to non-root user  |
-| `build.sh` | `docker build` wrapper |
-| `run.sh` | `docker run` wrapper with proper mounts |
-| `clip-bridge.py` | Host-side clipboard bridge daemon (started by `run.sh`) |
-| `clip-shim` | In-container `xclip` replacement that forwards copies to the bridge |
-| `docker.sh` | Optional: installs Docker Engine on Ubuntu |
-
-## Godot Integration
-
-Use Copilot CLI with Godot projects via the [Godot MCP server](https://github.com/Coding-Solo/godot-mcp). Copilot can launch the editor, run scenes, capture errors, and manage your project.
-
-See [`godot/README.md`](godot/README.md) for full setup instructions. Quick version:
-
-```bash
-# One-time: install MCP deps and register the godot server with Copilot
-./godot/install-mcp.sh
-
-# Start the MCP server on the host (leave running)
-./godot/start-mcp.sh    # defaults to /opt/godot/godot
-
-# Run Copilot with your Godot project
-./run.sh ~/dev/my-godot-project
-```
-
-## Troubleshooting
-
-**"Permission denied" or root-owned files**
-Make sure you're using `./run.sh` (which passes `PUID`/`PGID`). If you ran without it, fix ownership: `sudo chown -R $(id -u):$(id -g) ~/dev/copilot_config`
-
-**Need to re-authenticate every time**
-The Copilot CLI stores tokens in `~/.copilot/config.json`. Verify `HOST_COPILOT_HOME` points to a persistent directory and that the mount is correct.
-
-**Container user conflicts**
-The entrypoint handles UID/GID collisions gracefully. If you still have issues, check `docker run` isn't overriding the entrypoint.
-
-**Copy to clipboard does nothing**
-Copy-out uses a host-side clipboard bridge (started automatically by `run.sh`). Make sure a
-host clipboard tool is installed — on Wayland: `sudo apt install wl-clipboard`; on X11:
-`xclip` or `xsel`. See [Clipboard](#clipboard-copy-to-host-clipboard).
+Image tags, environment variable names, and the default host config directory
+(`~/dev/copilot_config`) are unchanged. V2's existing host runtime identifiers
+(such as `/run/copilot-wrapper-v2`) are also unchanged.

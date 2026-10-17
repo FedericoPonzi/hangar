@@ -16,8 +16,11 @@ Linux + KVM only (Firecracker needs `/dev/kvm`).
 | **Docker** | Used by `build.sh` to assemble the rootfs. |
 | **Packages** | `sudo apt-get install -y e2fsprogs iproute2 iptables rsync util-linux nfs-kernel-server curl tar` |
 
-> No `/dev/kvm`? Firecracker can't boot — use the v1 Docker version in the parent
-> folder, or enable nested virtualization.
+> No `/dev/kvm`? Firecracker can't boot — use the
+> [v1 Docker version](../v1-docker/README.md), or enable nested virtualization.
+
+Both versions use Docker for image builds. If needed, an optional
+[Ubuntu Docker installer](../common/README.md) is available.
 
 ## Overview
 
@@ -35,12 +38,18 @@ Linux + KVM only (Firecracker needs `/dev/kvm`).
   it powers off — bake anything permanent into the rootfs via the `Dockerfile` +
   `./build.sh`.
 
-All host changes (bridge/tap/NAT, NFS, iptables, IP forwarding) are kernel-runtime
-or `/run` only, so a **reboot clears everything** and the next run re-provisions.
+Bridge/tap/NAT rules, per-run exports, and `/run` markers are runtime state;
+the next run re-provisions missing setup after a reboot. Installed host packages
+and NFS service enablement persist. Teardown scripts do not uninstall or disable
+the NFS service.
 
 ## Usage
 
-All commands run from this `copilot-wrapper-v2/` directory.
+All commands in this README run from `v2-vmm/`:
+
+```bash
+cd v2-vmm   # from the repository root
+```
 
 **One command does everything:**
 
@@ -75,7 +84,7 @@ cleanly. If the console ever wedges, from another terminal run `./stop.sh` (or
 **Optional alias:**
 
 ```bash
-alias copilot-vm='/abs/path/to/copilot-wrapper-v2/run.sh'
+alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 ```
 
 ### Common environment variables
@@ -100,5 +109,6 @@ To update a component, delete its output and re-run (e.g. `rm rootfs.ext4`, or
 
 To give the in-VM Copilot full [Godot](https://godotengine.org/) MCP tools
 (launch editor, run scenes, read errors, edit scenes), see
-[`godot/README.md`](godot/README.md): run `./godot/install-mcp.sh` once, then
-`./godot/start-mcp.sh` on the host while you use `run.sh`.
+[the v2 Godot integration](../mcps/godot/v2-vmm/README.md): from `v2-vmm/`, run
+`../mcps/godot/v2-vmm/install-mcp.sh` once, then
+`../mcps/godot/v2-vmm/start-mcp.sh` on the host while you use `run.sh`.

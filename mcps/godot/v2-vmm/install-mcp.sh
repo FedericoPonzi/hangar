@@ -5,8 +5,8 @@
 #
 # Prerequisites: Node.js >= 18 and npm
 #
-# Usage:
-#   ./install-mcp.sh
+# Usage (from the repository root):
+#   ./mcps/godot/v2-vmm/install-mcp.sh
 #
 # The VM reaches the host over the Firecracker bridge gateway IP (default
 # 172.16.0.1), so the registered URL points there — NOT host.docker.internal
@@ -47,4 +47,5 @@ cfg.mcpServers.godot = { type: "http", url };
 fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
 ' "${CONFIG_FILE}" "${MCP_URL}"
 
-echo "Done. Next: ./start-mcp.sh /path/to/godot   (then run.sh in another terminal)"
+echo "Done. From the repository root: ./mcps/godot/v2-vmm/start-mcp.sh /path/to/godot"
+echo "Then run ./v2-vmm/run.sh /path/to/project in another terminal."

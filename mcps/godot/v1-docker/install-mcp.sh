@@ -5,8 +5,8 @@
 #
 # Prerequisites: Node.js >= 18 and npm
 #
-# Usage:
-#   ./install-mcp.sh
+# Usage (from the repository root):
+#   ./mcps/godot/v1-docker/install-mcp.sh
 
 set -euo pipefail
 
@@ -40,4 +40,4 @@ cfg.mcpServers.godot = {
 fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
 ' "${CONFIG_FILE}"
 
-echo "Done. Next: ./start-mcp.sh /path/to/godot"
+echo "Done. From the repository root: ./mcps/godot/v1-docker/start-mcp.sh /path/to/godot"

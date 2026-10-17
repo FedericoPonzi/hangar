@@ -1,4 +1,4 @@
-# Godot + Copilot CLI Integration
+# Godot + Copilot CLI Integration (v1 / Docker)
 
 Use the containerized Copilot CLI to work on Godot projects with full MCP
 integration — Copilot can launch the editor, run scenes, check for errors,
@@ -6,18 +6,22 @@ and manage your project through the Godot MCP server.
 
 ## Quick Start
 
+All commands below run from the repository root. Install Node.js >= 18 with npm
+and Godot on the host, and complete the [Docker setup](../../../v1-docker/README.md)
+first. See the [Godot overview](../README.md) before switching runtime variants.
+
 ```bash
 # 1. One-time setup: install deps and register the MCP server with Copilot
-./godot/install-mcp.sh
+./mcps/godot/v1-docker/install-mcp.sh
 
 # 2. Start the MCP server (leave running while you use Copilot)
-./godot/start-mcp.sh                    # defaults to /opt/godot/godot (or `godot` on PATH)
-# ./godot/start-mcp.sh /custom/path     # or pass an explicit path
+./mcps/godot/v1-docker/start-mcp.sh       # defaults to /opt/godot/godot (or `godot` on PATH)
+# ./mcps/godot/v1-docker/start-mcp.sh /custom/path
 # Note: this does NOT open Godot. Copilot launches it on demand via the
 # `launch_editor` / `run_project` MCP tools.
 
 # 3. In another terminal, run Copilot with your Godot project
-./run.sh ~/dev/my-godot-project
+./v1-docker/run.sh ~/dev/my-godot-project
 ```
 
 That's it. Copilot now has the Godot MCP tools available.
@@ -48,7 +52,7 @@ Copy the GDScript style template into your project for better suggestions:
 
 ```bash
 mkdir -p ~/dev/my-godot-project/.github
-cp godot/copilot-instructions.md ~/dev/my-godot-project/.github/copilot-instructions.md
+cp mcps/godot/v1-docker/copilot-instructions.md ~/dev/my-godot-project/.github/copilot-instructions.md
 ```
 
 ## Files
@@ -91,9 +95,9 @@ Make sure `start-mcp.sh` is still running on the host. Test from the host:
 `curl -i -X POST http://localhost:4873/mcp -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}'`
 
 **Godot not found**
-Pass the path explicitly: `./start-mcp.sh /opt/godot/godot`
+Pass the path explicitly: `./mcps/godot/v1-docker/start-mcp.sh /opt/godot/godot`
 
 **MCP tools not showing up in Copilot**
 Check that `~/dev/copilot_config/mcp-config.json` contains a `godot` entry
-under `mcpServers`. Re-run `./install-mcp.sh` if not. Restart the Copilot
+under `mcpServers`. Re-run `./mcps/godot/v1-docker/install-mcp.sh` if not. Restart the Copilot
 session after changes.

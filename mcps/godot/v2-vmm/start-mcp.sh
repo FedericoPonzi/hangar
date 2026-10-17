@@ -6,10 +6,10 @@
 # HTTP mode, which spawns a fresh stdio child per client session and supports
 # multiple concurrent clients (e.g. several microVMs at once).
 #
-# Usage:
-#   ./start-mcp.sh                              # uses $PATH, falls back to /opt/godot/godot
-#   ./start-mcp.sh /custom/path/to/godot        # explicit path
-#   GODOT_PATH=/custom/path/to/godot ./start-mcp.sh
+# Usage (from the repository root):
+#   ./mcps/godot/v2-vmm/start-mcp.sh
+#   ./mcps/godot/v2-vmm/start-mcp.sh /custom/path/to/godot
+#   GODOT_PATH=/custom/path/to/godot ./mcps/godot/v2-vmm/start-mcp.sh
 #
 # Endpoint: http://<gateway-ip>:4873/mcp  (the VM reaches it at 172.16.0.1:4873)
 #
@@ -24,7 +24,7 @@ SUPERGATEWAY="${SCRIPT_DIR}/node_modules/.bin/supergateway"
 GODOT_MCP="${SCRIPT_DIR}/node_modules/.bin/godot-mcp"
 
 if [ ! -x "${SUPERGATEWAY}" ] || [ ! -x "${GODOT_MCP}" ]; then
-  echo "Error: dependencies not found. Run ./install-mcp.sh first."
+  echo "Error: dependencies not found. Run ${SCRIPT_DIR}/install-mcp.sh first."
   exit 1
 fi
 
@@ -38,7 +38,7 @@ fi
 if [ -z "${GODOT_PATH}" ] || [ ! -x "${GODOT_PATH}" ]; then
   echo "Error: Godot executable not found or not executable."
   echo "Pass the path as an argument or set GODOT_PATH:"
-  echo "  ./start-mcp.sh /opt/godot/godot"
+  echo "  ${SCRIPT_DIR}/start-mcp.sh /opt/godot/godot"
   exit 1
 fi
 
@@ -56,7 +56,7 @@ if ! command -v iptables >/dev/null 2>&1; then
 elif ! ip link show "${BRIDGE}" >/dev/null 2>&1; then
   echo "Warning: bridge '${BRIDGE}' is not up yet, so no firewall rule was added."
   echo "         If the VM can't reach the MCP server, run the wrapper once first"
-  echo "         (./run.sh, or sudo ./setup-net.sh) then restart this script."
+  echo "         (from the repository root: sudo ./v2-vmm/setup-net.sh) then restart this script."
 else
   if ! sudo iptables -C INPUT -i "${BRIDGE}" -s "${VM_SUBNET}" -p tcp --dport "${PORT}" -j ACCEPT 2>/dev/null; then
     if sudo iptables -I INPUT 1 -i "${BRIDGE}" -s "${VM_SUBNET}" -p tcp --dport "${PORT}" -j ACCEPT 2>/dev/null; then

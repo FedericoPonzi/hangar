@@ -6,10 +6,10 @@
 # Streamable HTTP mode, which spawns a fresh stdio child per client session
 # and supports multiple concurrent clients (e.g., two Copilot containers).
 #
-# Usage:
-#   ./start-mcp.sh                              # uses $PATH, falls back to /opt/godot/godot
-#   ./start-mcp.sh /custom/path/to/godot        # explicit path
-#   GODOT_PATH=/custom/path/to/godot ./start-mcp.sh  # via env var
+# Usage (from the repository root):
+#   ./mcps/godot/v1-docker/start-mcp.sh
+#   ./mcps/godot/v1-docker/start-mcp.sh /custom/path/to/godot
+#   GODOT_PATH=/custom/path/to/godot ./mcps/godot/v1-docker/start-mcp.sh
 #
 # Endpoint: http://localhost:4873/mcp
 
@@ -20,7 +20,7 @@ SUPERGATEWAY="${SCRIPT_DIR}/node_modules/.bin/supergateway"
 GODOT_MCP="${SCRIPT_DIR}/node_modules/.bin/godot-mcp"
 
 if [ ! -x "${SUPERGATEWAY}" ] || [ ! -x "${GODOT_MCP}" ]; then
-  echo "Error: dependencies not found. Run ./install-mcp.sh first."
+  echo "Error: dependencies not found. Run ${SCRIPT_DIR}/install-mcp.sh first."
   exit 1
 fi
 
@@ -34,7 +34,7 @@ fi
 if [ -z "${GODOT_PATH}" ] || [ ! -x "${GODOT_PATH}" ]; then
   echo "Error: Godot executable not found or not executable."
   echo "Pass the path as an argument or set GODOT_PATH:"
-  echo "  ./start-mcp.sh /opt/godot/godot"
+  echo "  ${SCRIPT_DIR}/start-mcp.sh /opt/godot/godot"
   exit 1
 fi
 
