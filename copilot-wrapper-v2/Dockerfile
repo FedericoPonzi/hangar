@@ -40,7 +40,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH="/usr/local/cargo/bin:${PATH}"
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --default-toolchain stable --profile minimal \
+      | sh -s -- -y --default-toolchain stable --profile minimal --component rustfmt \
   && chmod -R a+rw $RUSTUP_HOME $CARGO_HOME
 
 ARG COPILOT_VERSION=latest
