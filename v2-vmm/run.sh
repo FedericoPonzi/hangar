@@ -500,3 +500,4 @@ if [ "${FC_RC}" -ne 0 ] && [ -s "${FC_LOG}" ]; then
   echo "Error: Firecracker exited with status ${FC_RC}. Its log:" >&2
   cat "${FC_LOG}" >&2
 fi
+exit "${FC_RC}"

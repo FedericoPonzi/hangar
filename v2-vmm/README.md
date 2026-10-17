@@ -112,3 +112,58 @@ To give the in-VM Copilot full [Godot](https://godotengine.org/) MCP tools
 [the v2 Godot integration](../mcps/godot/v2-vmm/README.md): from `v2-vmm/`, run
 `../mcps/godot/v2-vmm/install-mcp.sh` once, then
 `../mcps/godot/v2-vmm/start-mcp.sh` on the host while you use `run.sh`.
+
+## Validating launcher exit status
+
+The launcher returns the **Firecracker process status**: zero for a normal VMM
+shutdown and the same nonzero status when Firecracker fails. This does not yet
+report the exit status of a command inside the guest: a failing guest command can
+still be followed by a successful VMM shutdown.
+
+Run container-safe regressions from the **repository root** with Python 3:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
+```
+
+These execute the launcher in temporary fixtures with mocked privileged/network
+commands and tiny disk placeholders. Only the fixture's `/dev/kvm` precondition
+is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
+used. Success, exact failure statuses, quiet/verbose logs, and cleanup are checked.
+The real-host tests are skipped unless explicitly enabled.
+
+### Opt-in Linux/KVM smoke tests
+
+Run on your configured host, not inside the wrapper container. Install Python 3,
+build/install the v2 artifacts, and set up networking/NFS using the instructions
+above first. The smoke tests do **not** install or auto-provision anything.
+They currently require the default bridge/tap/subnet settings.
+
+Exit other v2 sessions and do not launch new ones during these tests, especially
+sessions using `AUTO_TEARDOWN=1`. From the **repository root**:
+
+```bash
+sudo -v
+VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
+  python3 -m unittest discover -s v2-vmm/tests -p 'test_host_smoke.py' -v
+```
+
+Expected: both tests pass. One boots a VM, writes a marker through the NFS share,
+and exits via `true`; the other uses an invalid zero-vCPU configuration and checks
+that the launcher reports VMM failure and returns nonzero. Guest inputs have not
+changed, so an otherwise up-to-date rootfs does not need rebuilding for this fix.
+
+Each test uses a temporary project/config and an isolated launcher directory,
+shares the real slot locks, and still performs normal per-run sudo NFS
+export/unexport. Real credentials and working projects are not used; shared
+networking/NFS remains up. Allow space for one per-instance rootfs copy.
+
+Each launch has a bounded wait. On timeout the test attempts to stop only its
+own instance. On failure, logs and temporary artifacts are retained and the test
+prints their path and a test-specific emergency stop command. Do not delete that
+directory while its VM or NFS mount remains active. Send the test output and
+retained `stdout.log`/`stderr.log` when reporting a failure.
+
+Optional manual QA: start your usual interactive session, confirm the terminal
+still works, then exit normally. No manual fault injection or changes to your
+real Copilot config are needed for this fix.

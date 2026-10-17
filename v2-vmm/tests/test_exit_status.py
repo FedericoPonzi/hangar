@@ -1,0 +1,220 @@
+import hashlib
+import contextlib
+import io
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import test_host_smoke
+
+
+VMM_DIR = Path(__file__).resolve().parents[1]
+
+
+class ExitStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="vmm-status-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.vm = self.root / "vm"
+        self.vm.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.project = self.root / "project"
+        self.project.mkdir()
+        self.config = self.root / "config"
+        self.config.mkdir()
+        (self.config / "config.json").write_text("{}\n")
+        self.staging = self.root / "staging"
+        self.staging.mkdir()
+        (self.staging / "nfs-ready").touch()
+        self.calls = self.root / "calls"
+        kvm = self.root / "kvm"
+        kvm.touch()
+
+        # Only the device precondition is substituted; execute the full launcher.
+        launcher = (VMM_DIR / "run.sh").read_text()
+        (self.vm / "run.sh").write_text(launcher.replace("/dev/kvm", str(kvm)))
+        for name in (
+            "Dockerfile",
+            "vm-init.sh",
+            "firecracker.config.template.json",
+            "stop.sh",
+        ):
+            shutil.copyfile(VMM_DIR / name, self.vm / name)
+        stamp = hashlib.sha256(
+            (self.vm / "vm-init.sh").read_bytes()
+            + (self.vm / "Dockerfile").read_bytes()
+        ).hexdigest()
+        (self.vm / "rootfs.ext4.buildinfo").write_text(stamp + "\n")
+        (self.vm / "rootfs.ext4").touch()
+        (self.vm / "vmlinux").touch()
+
+        self.write_command(
+            self.bin / "sudo",
+            """
+printf '%s\\n' "$*" >> "$TEST_CALLS"
+[ "${1:-}" != "-n" ] || shift
+case "${1:-}" in
+  -v|exportfs|mount|umount) exit 0 ;;
+  mkdir|rmdir) exec "$@" ;;
+  *) echo "Unexpected sudo command: $*" >&2; exit 99 ;;
+esac
+""",
+        )
+        for name in ("ip", "mkfs.ext4", "debugfs", "rsync"):
+            self.write_command(self.bin / name, "exit 0\n")
+        # Bound inherited pipe/lock lifetimes from the launcher keepalive's sleep.
+        self.write_command(self.bin / "sleep", "exec /bin/sleep 0.05\n")
+        self.write_command(
+            self.vm / "firecracker",
+            """
+[ -z "$TEST_FC_LOG" ] || printf '%s\\n' "$TEST_FC_LOG" >&2
+if [ "$TEST_FC_WAIT" = "1" ]; then
+  touch "$TEST_FC_READY"
+  exec /bin/sleep 30
+fi
+exit "$TEST_FC_STATUS"
+""",
+        )
+        self.env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.root),
+            "NO_AUTO_SETUP": "1",
+            "AUTO_TEARDOWN": "0",
+            "CONFIG_READONLY": "1",
+            "HOST_COPILOT_DIR": str(self.config),
+            "STAGING_ROOT": str(self.staging),
+            "TAP_POOL_SIZE": "1",
+            "TERM": "dumb",
+            "TEST_CALLS": str(self.calls),
+        }
+
+    @staticmethod
+    def write_command(path, body):
+        path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
+        path.chmod(0o755)
+
+    def run_launcher(self, status, quiet, log, terminate=False):
+        ready = self.root / "fc-ready"
+        env = dict(
+            self.env,
+            TEST_FC_STATUS=str(status),
+            TEST_FC_LOG=log,
+            QUIET=str(quiet),
+            TEST_FC_WAIT="1" if terminate else "0",
+            TEST_FC_READY=str(ready),
+        )
+        with subprocess.Popen(
+            ["bash", str(self.vm / "run.sh"), str(self.project), "true"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as process:
+            try:
+                if terminate:
+                    deadline = time.monotonic() + 5
+                    while not ready.exists():
+                        if process.poll() is not None or time.monotonic() > deadline:
+                            self.fail("Fake Firecracker did not become ready")
+                        time.sleep(0.01)
+                    process.send_signal(signal.SIGTERM)
+                stdout, stderr = process.communicate(timeout=10)
+            finally:
+                # This process group contains only this fixture's subprocesses.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            return subprocess.CompletedProcess(
+                process.args, process.returncode, stdout, stderr
+            )
+
+    def assert_cleaned_up(self):
+        run = self.vm / "run"
+        self.assertEqual(list(run.glob("run.*")), [])
+        self.assertEqual(list(run.glob("fc-*.pid")), [])
+        self.assertEqual(list(run.glob("starting.*")), [])
+        calls = self.calls.read_text().splitlines()
+        unexports = [line for line in calls if line.startswith("-n exportfs -u ")]
+        self.assertEqual(len(unexports), 2, calls)
+        self.assertFalse((self.staging / "0").exists())
+
+    def test_success(self):
+        for quiet in (0, 1):
+            with self.subTest(quiet=quiet):
+                self.calls.write_text("")
+                result = self.run_launcher(0, quiet, "")
+                self.assert_cleaned_up()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Error: Firecracker exited", result.stderr)
+
+    def test_failure_status_and_logs(self):
+        for quiet in (0, 1):
+            for status in (1, 42):
+                for log in ("", "synthetic VMM failure"):
+                    with self.subTest(quiet=quiet, status=status, log=log):
+                        self.calls.write_text("")
+                        result = self.run_launcher(status, quiet, log)
+                        self.assert_cleaned_up()
+                        if log:
+                            self.assertIn(log, result.stderr)
+                        if quiet and log:
+                            self.assertIn(
+                                f"Firecracker exited with status {status}",
+                                result.stderr,
+                            )
+                        self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_termination_preserves_existing_status_and_cleanup(self):
+        result = self.run_launcher(0, 1, "", terminate=True)
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assert_cleaned_up()
+
+    def test_host_timeout_allows_cleanup_before_escalating(self):
+        for timeouts in (1, 2, 3):
+            with self.subTest(timeouts=timeouts):
+                root = self.root / f"host-smoke-{timeouts}"
+                root.mkdir()
+                process = mock.MagicMock()
+                process.pid = 12345
+                process.wait.side_effect = [
+                    subprocess.TimeoutExpired("launcher", 180)
+                    for _ in range(timeouts)
+                ] + [0]
+                popen = mock.MagicMock()
+                popen.return_value.__enter__.return_value = process
+                with (
+                    mock.patch.object(test_host_smoke, "VMM_DIR", self.vm),
+                    mock.patch.object(
+                        test_host_smoke.tempfile, "mkdtemp", return_value=str(root)
+                    ),
+                    mock.patch.object(test_host_smoke.subprocess, "Popen", popen),
+                    mock.patch.object(test_host_smoke.subprocess, "run") as stop,
+                    mock.patch.object(test_host_smoke.os, "killpg") as killpg,
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    with self.assertRaisesRegex(AssertionError, "timed out"):
+                        test_host_smoke.HostSmokeTests.run_smoke(self, vcpus=2)
+                self.assertEqual(process.wait.call_count, timeouts + 1)
+                self.assertEqual(process.terminate.call_count, int(timeouts >= 2))
+                self.assertEqual(process.kill.call_count, int(timeouts >= 3))
+                stop.assert_called_once()
+                self.assertEqual(
+                    stop.call_args.args[0], ["bash", str(root / "vm" / "stop.sh")]
+                )
+                killpg.assert_called_once_with(process.pid, signal.SIGKILL)
+                self.assertIs(popen.call_args.kwargs["preexec_fn"], os.setpgrp)
+
+
+if __name__ == "__main__":
+    unittest.main()

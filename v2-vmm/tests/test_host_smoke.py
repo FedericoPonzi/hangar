@@ -1,0 +1,170 @@
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import unittest
+
+
+VMM_DIR = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(
+    os.environ.get("VMM_HOST_SMOKE") == "1",
+    "opt in with VMM_HOST_SMOKE=1 on a configured Linux/KVM host",
+)
+class HostSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for command in ("sudo", "ip", "mkfs.ext4", "debugfs", "rsync", "flock"):
+            if shutil.which(command) is None:
+                raise RuntimeError(f"Missing host prerequisite: {command}")
+        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+            raise RuntimeError("Host smoke tests require accessible /dev/kvm")
+        for name in ("rootfs.ext4", "rootfs.ext4.buildinfo", "vmlinux", "firecracker"):
+            if not (VMM_DIR / name).is_file():
+                raise RuntimeError(f"Missing v2 artifact {name}; build/install it before running host tests")
+        stamp = hashlib.sha256(
+            (VMM_DIR / "vm-init.sh").read_bytes()
+            + (VMM_DIR / "Dockerfile").read_bytes()
+        ).hexdigest()
+        if (VMM_DIR / "rootfs.ext4.buildinfo").read_text().strip() != stamp:
+            raise RuntimeError(
+                "Rootfs is stale; rebuild it with: ./v2-vmm/build.sh (no arguments)"
+            )
+        if not Path("/run/copilot-wrapper-v2/nfs-ready").is_file():
+            raise RuntimeError(
+                "NFS not ready (once per boot): sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh"
+            )
+        subprocess.run(
+            ["sudo", "-n", "-v"], check=True, stdin=subprocess.DEVNULL, timeout=10
+        )
+        subprocess.run(
+            ["ip", "link", "show", "fc-tap0"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            timeout=10,
+        )
+
+    def run_smoke(self, vcpus):
+        root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
+        vm = root / "vm"
+        vm.mkdir()
+        project = root / "project"
+        project.mkdir()
+        config = root / "config"
+        config.mkdir()
+        (config / "config.json").write_text("{}\n")
+        # Isolate lifecycle files while sharing the launcher's real slot locks.
+        locks = VMM_DIR / "run" / "locks"
+        locks.mkdir(parents=True, exist_ok=True)
+        (vm / "run").mkdir()
+        (vm / "run" / "locks").symlink_to(locks, target_is_directory=True)
+        for name in (
+            "run.sh",
+            "stop.sh",
+            "vm-init.sh",
+            "Dockerfile",
+            "firecracker.config.template.json",
+        ):
+            shutil.copyfile(VMM_DIR / name, vm / name)
+        for name in ("rootfs.ext4", "rootfs.ext4.buildinfo", "vmlinux", "firecracker"):
+            (vm / name).symlink_to(VMM_DIR / name)
+
+        env = {
+            key: os.environ[key]
+            for key in ("PATH", "HOME", "TERM")
+            if key in os.environ
+        }
+        env.update(
+            NO_AUTO_SETUP="1",
+            AUTO_TEARDOWN="0",
+            CONFIG_READONLY="1",
+            HOST_COPILOT_DIR=str(config),
+            VCPUS=str(vcpus),
+            QUIET="1",
+        )
+        stdout_path = root / "stdout.log"
+        stderr_path = root / "stderr.log"
+        passed = False
+        try:
+            with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
+                with subprocess.Popen(
+                    [
+                        "bash",
+                        str(vm / "run.sh"),
+                        str(project),
+                        "sh",
+                        "-c",
+                        "printf 'mounted\\n' > smoke-ok; exec true",
+                    ],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=stdout,
+                    stderr=stderr,
+                    # Keep the controlling tty for sudo's cached authorization.
+                    preexec_fn=os.setpgrp,
+                ) as process:
+                    try:
+                        try:
+                            process.wait(timeout=180)
+                        except subprocess.TimeoutExpired:
+                            # stop.sh sees only this fixture's VMM PID files.
+                            try:
+                                subprocess.run(
+                                    ["bash", str(vm / "stop.sh")],
+                                    env=env,
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=stdout,
+                                    stderr=stderr,
+                                    timeout=20,
+                                    check=True,
+                                )
+                            finally:
+                                try:
+                                    process.wait(timeout=15)
+                                except subprocess.TimeoutExpired:
+                                    process.terminate()
+                                    try:
+                                        process.wait(timeout=15)
+                                    except subprocess.TimeoutExpired:
+                                        process.kill()
+                                        process.wait(timeout=5)
+                            self.fail(f"VM smoke test timed out; diagnostics: {root}")
+                    finally:
+                        # Stop remaining keepalive children holding slot-lock fds.
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+            output = stdout_path.read_text() + stderr_path.read_text()
+            if vcpus == 0:
+                self.assertNotEqual(process.returncode, 0, output)
+                self.assertRegex(
+                    output, r"Firecracker exited with status [1-9][0-9]*", output
+                )
+                self.assertFalse((project / "smoke-ok").exists(), output)
+            else:
+                self.assertEqual(process.returncode, 0, output)
+                self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
+            for pattern in ("run.*", "fc-*.pid", "starting.*"):
+                self.assertEqual(list((vm / "run").glob(pattern)), [], output)
+            passed = True
+        finally:
+            if passed:
+                shutil.rmtree(root)
+            else:
+                print(f"\nHost smoke artifacts retained for diagnosis: {root}")
+                print(f"Emergency stop for this test only: bash {vm / 'stop.sh'}")
+
+    def test_successful_boot_and_shutdown(self):
+        self.run_smoke(vcpus=2)
+
+    def test_invalid_vmm_configuration(self):
+        self.run_smoke(vcpus=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
