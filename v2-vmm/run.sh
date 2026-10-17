@@ -51,11 +51,11 @@ COPILOT_DNS=${COPILOT_DNS:-8.8.8.8}
 #   logging, and the chatty host-/guest-side progress lines. Real errors, warnings
 #   and the NFS rescue banner are still shown (Firecracker's log is dumped if it
 #   exits abnormally).
-# CONFIG_READONLY (default ON; set CONFIG_READONLY=0 to opt out) -> don't write the
-#   VM's Copilot auth/config back to the host on exit IF the host was already
-#   authenticated when the VM started. The very first time you authenticate (host
-#   config empty) it IS written back so the login persists; after that it's
-#   treated as read-only.
+# CONFIG_READONLY (default OFF; set CONFIG_READONLY=1 to opt in) -> don't write the
+#   VM's Copilot state (sessions, history, settings, auth) back to the host on exit
+#   IF the host config dir was non-empty when the VM started. The very first time
+#   you authenticate (host config empty), or when argv contains an auth/login word,
+#   it IS written back so the login persists. By default everything is merged back.
 # AUTO_TEARDOWN (default OFF; set AUTO_TEARDOWN=1 to opt in) -> when the LAST microVM
 #   exits, tear the shared per-host-boot infra (NFS server + bridge/tap/NAT) back
 #   down. Default OFF keeps it up so subsequent runs skip the (sudo) setup; it all
@@ -63,7 +63,7 @@ COPILOT_DNS=${COPILOT_DNS:-8.8.8.8}
 #   re-provisions automatically. (The deprecated NO_AUTO_TEARDOWN is still honoured.)
 QUIET=${QUIET-1}
 case "${QUIET}" in 0|false|no|off|"") QUIET="" ;; *) QUIET=1 ;; esac
-CONFIG_READONLY=${CONFIG_READONLY-1}
+CONFIG_READONLY=${CONFIG_READONLY-}
 case "${CONFIG_READONLY}" in 0|false|no|off|"") CONFIG_READONLY="" ;; *) CONFIG_READONLY=1 ;; esac
 AUTO_TEARDOWN=${AUTO_TEARDOWN-}
 case "${AUTO_TEARDOWN}" in 1|true|yes|on) AUTO_TEARDOWN=1 ;; *) AUTO_TEARDOWN="" ;; esac

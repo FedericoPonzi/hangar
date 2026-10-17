@@ -68,8 +68,20 @@ case "${1:-}" in
 esac
 """,
         )
-        for name in ("ip", "debugfs", "rsync"):
-            self.write_command(self.bin / name, "exit 0\n")
+        self.write_command(self.bin / "ip", "exit 0\n")
+        # Config write-back: rdump yields TEST_GUEST_CONFIG; rsync merges by copying.
+        self.write_command(
+            self.bin / "debugfs",
+            """
+case "${2:-}" in
+  "rdump / "*) [ -z "${TEST_GUEST_CONFIG:-}" ] || cp -a "$TEST_GUEST_CONFIG/." "${2#rdump / }/" ;;
+esac
+""",
+        )
+        self.write_command(
+            self.bin / "rsync",
+            'src=${*: -2:1}; dst=${*: -1}; cp -a "${src}." "${dst}"\n',
+        )
         self.meta_cmd = self.root / "meta-cmd"
         self.write_command(
             self.bin / "mkfs.ext4",

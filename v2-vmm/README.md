@@ -68,7 +68,9 @@ up between runs (they clear on reboot).
 ./run.sh ~/my-project copilot auth login --device
 ```
 
-Credentials persist in `~/dev/copilot_config/` and are reused on future runs.
+Credentials and Copilot state (sessions for `/resume`, history, settings) persist in
+`~/dev/copilot_config/`: new and updated files are merged back on every exit (newer
+file wins; deletions made inside the VM are not propagated).
 
 **Everyday use:**
 
@@ -101,7 +103,7 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 | `VCPUS` / `MEM_MIB` | `2` / `2048` | Guest CPU / memory. |
 | `TAP_POOL_SIZE` | `8` | Max concurrent VMs (must match `setup-net.sh`). |
 | `QUIET` | `1` | Hide kernel/Firecracker boot spam (`QUIET=0` for verbose). |
-| `CONFIG_READONLY` | `1` | Skip writing auth/config back when already logged in (auth/login commands and first login always persist). |
+| `CONFIG_READONLY` | off | Set to `1` to skip writing Copilot state back when the config dir was already non-empty (auth/login commands and first login still persist). |
 | `AUTO_TEARDOWN` | off | Tear down networking + NFS when the last VM exits, instead of leaving them up. |
 | `NO_AUTO_SETUP` | unset | Don't auto-run install/build/setup; manage each step yourself. |
 
@@ -133,8 +135,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
 These execute the launcher in temporary fixtures with mocked privileged/network
 commands and tiny disk placeholders. Only the fixture's `/dev/kvm` precondition
 is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
-used. Success, exact failure statuses, quiet/verbose logs, cleanup, and lossless
-guest argv encoding/decoding are checked.
+used. Success, exact failure statuses, quiet/verbose logs, cleanup, lossless
+guest argv encoding/decoding, and default Copilot state write-back are checked.
 The real-host tests are skipped unless explicitly enabled.
 
 ### Opt-in Linux/KVM smoke tests
@@ -154,10 +156,11 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 ```
 
 Expected: both tests pass. One boots a VM, writes a marker through the NFS share,
-checks that tricky guest arguments (newlines, empty strings, whitespace, shell
-syntax, unicode) arrive byte-for-byte, and exits via `true`; the other uses an
-invalid zero-vCPU configuration and checks that the launcher reports VMM failure
-and returns nonzero. If `vm-init.sh` or `Dockerfile` changed since your last
+checks that a file written to `~/.copilot` in the guest is merged back into the
+temporary host config, checks that tricky guest arguments (newlines, empty
+strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits via
+`true`; the other uses an invalid zero-vCPU configuration and checks that the
+launcher reports VMM failure and returns nonzero. If `vm-init.sh` or `Dockerfile` changed since your last
 build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
 (no arguments). After a host reboot, rerun
 `sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.

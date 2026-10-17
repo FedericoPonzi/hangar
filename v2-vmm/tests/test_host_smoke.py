@@ -95,7 +95,6 @@ class HostSmokeTests(unittest.TestCase):
         env.update(
             NO_AUTO_SETUP="1",
             AUTO_TEARDOWN="0",
-            CONFIG_READONLY="1",
             HOST_COPILOT_DIR=str(config),
             VCPUS=str(vcpus),
             QUIET="1",
@@ -113,6 +112,7 @@ class HostSmokeTests(unittest.TestCase):
                         "sh",
                         "-c",
                         "printf 'mounted\\n' > smoke-ok; "
+                        "printf 'state\\n' > \"$HOME/.copilot/smoke-state\"; "
                         "printf '%s\\0' \"$@\" > argv-out; exec true",
                         "sh",
                         *TRICKY_ARGV,
@@ -166,6 +166,7 @@ class HostSmokeTests(unittest.TestCase):
             else:
                 self.assertEqual(process.returncode, 0, output)
                 self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
+                self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
                 self.assertEqual((project / "argv-out").read_bytes(), expected)
             for pattern in ("run.*", "fc-*.pid", "starting.*"):
