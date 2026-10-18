@@ -3,16 +3,15 @@
 #
 # Responsibilities:
 #   0. Make the root writable: overlay the shared read-only rootfs (vda) with the
-#      per-run scratch disk (vde), pivot into the overlay and re-exec there.
+#      per-run scratch disk (vdd), pivot into the overlay and re-exec there.
 #   1. Mount the kernel virtual filesystems (proc/sys/dev/pts).
 #   2. Mount the per-run metadata disk and read project name + network + command.
-#   3. Mount the persistent agent config disk (e.g. /home/appuser/.copilot).
-#   4. Bring up networking (static IP + default route + DNS).
-#   5. LIVE-mount the host project directory over NFSv4 (edits are visible on the
-#      host in real time — this is a real shared filesystem, not a copy).
-#   6. Hand the serial console to the requested command running as `appuser`
+#   3. Bring up networking (static IP + default route + DNS).
+#   4. LIVE-mount the host project and the agent's config dir (e.g.
+#      /home/appuser/.copilot) over NFSv4 — real shared filesystems, not copies.
+#   5. Hand the serial console to the requested command running as `appuser`
 #      with a real controlling terminal (so the Copilot TUI is interactive).
-#   7. Sync, unmount, and power the VM off.
+#   6. Sync, unmount, and power the VM off.
 #
 # Network values here MUST match setup-net.sh; NFS server is the host gateway.
 set +e
@@ -44,7 +43,7 @@ if [ -z "${VM_INIT_OVERLAY:-}" ]; then
   if mount --make-rprivate / \
      && mount -t tmpfs -o mode=0755 tmpfs /run \
      && mkdir -p /run/scratch /run/newroot \
-     && mount -t ext4 /dev/vde /run/scratch \
+     && mount -t ext4 /dev/vdd /run/scratch \
      && mkdir -p /run/scratch/upper /run/scratch/work \
      && mount -t overlay overlay \
           -o lowerdir=/,upperdir=/run/scratch/upper,workdir=/run/scratch/work /run/newroot \
@@ -53,8 +52,8 @@ if [ -z "${VM_INIT_OVERLAY:-}" ]; then
     export VM_INIT_OVERLAY=1
     exec chroot . /sbin/vm-init
   fi
-  log "FATAL: could not overlay the read-only rootfs with the scratch disk (/dev/vde)"
-  printf '1\n' | dd of=/dev/vdd conv=fsync status=none 2>/dev/null
+  log "FATAL: could not overlay the read-only rootfs with the scratch disk (/dev/vdd)"
+  printf '1\n' | dd of=/dev/vdc conv=fsync status=none 2>/dev/null
   busybox reboot -f
   exec sleep infinity
 fi
@@ -72,7 +71,7 @@ mount -t devtmpfs dev  /dev             2>/dev/null
 mkdir -p /dev/pts /run
 mount -t devpts   devpts /dev/pts       2>/dev/null
 
-# 2. Metadata disk (vdc, ephemeral, regenerated every run) ------------------
+# 2. Metadata disk (vdb, ephemeral, regenerated every run) ------------------
 # Values are stored as raw file contents (never sourced) so unusual host
 # directory names cannot inject commands into PID1.
 PROJECT_NAME="project"
@@ -81,6 +80,7 @@ GUEST_TERM="xterm-256color"
 INSTANCE_ID="0"
 NFS_SERVER="${GATEWAY_IP}"
 PROJECT_EXPORT=""
+CONFIG_EXPORT=""
 HOST_UID="1000"
 HOST_GID="1000"
 TERM_ROWS="24"
@@ -90,7 +90,7 @@ HARNESS="copilot"
 declare -a ARGV=()
 
 mkdir -p /run/vm-meta
-if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
+if mount -o ro /dev/vdb /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/project_name ]   && PROJECT_NAME=$(head -n1 /run/vm-meta/project_name)
   [ -s /run/vm-meta/harness ]        && HARNESS=$(head -n1 /run/vm-meta/harness)
   [ -s /run/vm-meta/dns ]            && COPILOT_DNS=$(head -n1 /run/vm-meta/dns)
@@ -101,6 +101,7 @@ if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/instance_id ]    && INSTANCE_ID=$(head -n1 /run/vm-meta/instance_id)
   [ -s /run/vm-meta/nfs_server ]     && NFS_SERVER=$(head -n1 /run/vm-meta/nfs_server)
   [ -f /run/vm-meta/project_export ] && PROJECT_EXPORT=$(head -n1 /run/vm-meta/project_export)
+  [ -f /run/vm-meta/config_export ]  && CONFIG_EXPORT=$(head -n1 /run/vm-meta/config_export)
   [ -s /run/vm-meta/host_uid ]       && HOST_UID=$(head -n1 /run/vm-meta/host_uid)
   [ -s /run/vm-meta/host_gid ]       && HOST_GID=$(head -n1 /run/vm-meta/host_gid)
   [ -s /run/vm-meta/term_rows ]      && TERM_ROWS=$(head -n1 /run/vm-meta/term_rows)
@@ -110,7 +111,7 @@ if mount -o ro /dev/vdc /run/vm-meta 2>/dev/null; then
     while IFS= read -r -d '' arg; do ARGV+=("$arg"); done < /run/vm-meta/cmd
   fi
 else
-  log "WARNING: no metadata disk (/dev/vdc); using defaults"
+  log "WARNING: no metadata disk (/dev/vdb); using defaults"
 fi
 [ -n "${PROJECT_NAME}" ] || PROJECT_NAME="project"
 [ -n "${COPILOT_DNS}" ]  || COPILOT_DNS="${DEFAULT_DNS}"
@@ -148,15 +149,7 @@ chown -R "${HOST_UID}:${HOST_GID}" /home/appuser 2>/dev/null
 
 WORKDIR="/work/${PROJECT_NAME}"
 
-# 3. Persistent agent config disk (vdb, block, copied in/out by the host) ----
-mkdir -p "${CONFIG_MNT}"
-if mount /dev/vdb "${CONFIG_MNT}" 2>/dev/null; then
-  chown appuser:appuser "${CONFIG_MNT}" 2>/dev/null
-else
-  log "WARNING: could not mount the ${HARNESS} config disk /dev/vdb"
-fi
-
-# 4. Networking -------------------------------------------------------------
+# 3. Networking -------------------------------------------------------------
 IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '$2 != "lo" {print $2; exit}')
 IFACE="${IFACE%%@*}"
 if [ -n "${IFACE}" ]; then
@@ -170,7 +163,7 @@ else
   log "WARNING: no network interface found; the VM will be offline"
 fi
 
-# 5. LIVE project mount over NFSv4 ------------------------------------------
+# 4. LIVE project + config mounts over NFSv4 ------------------------------
 # Use numeric UID/GID mapping (no idmapd needed): guest appuser uid 1000 maps to
 # host uid 1000. Hard mount so a transient host hiccup never silently drops
 # writes to your code.
@@ -188,25 +181,40 @@ if ! grep -qE '^tcp[[:space:]]' /etc/protocols 2>/dev/null; then
     printf 'udp\t17\tUDP\n'
   } >> /etc/protocols 2>/dev/null
 fi
-# project_export is an absolute server path (already starts with /).
+# Exports are absolute server paths (already start with /).
 NFS_SRC="${NFS_SERVER}:${PROJECT_EXPORT}"
 RESCUE=""
 mounted=""
 mnt_err=""
-# Retry briefly: just after `setup-nfs.sh` the host server can still be in its
-# post-restart grace window, or run.sh's just-in-time export may need a moment.
-for _ in 1 2 3 4 5; do
-  for v in 4.1 4.0; do
-    if mnt_err=$(mount -t nfs -o "vers=${v},proto=tcp,hard,timeo=600,retrans=2,port=2049,clientaddr=${GUEST_IP}" \
-          "${NFS_SRC}" "${WORKDIR}" 2>&1); then
-      mounted="${v}"
-      break 2
-    fi
+# nfs_mount EXPORT DIR. Retries briefly: just after `setup-nfs.sh` the host server
+# can still be in its post-restart grace window, or run.sh's just-in-time export
+# may need a moment.
+nfs_mount() {
+  local v
+  case "$1" in /?*) ;; *) mnt_err="no export path from the host"; return 1 ;; esac
+  mkdir -p "$2"
+  for _ in 1 2 3 4 5; do
+    for v in 4.1 4.0; do
+      if mnt_err=$(mount -t nfs -o "vers=${v},proto=tcp,hard,timeo=600,retrans=2,port=2049,clientaddr=${GUEST_IP}" \
+            "${NFS_SERVER}:$1" "$2" 2>&1); then
+        mounted="${v}"
+        return 0
+      fi
+    done
+    sleep 1
   done
-  sleep 1
-done
-if [ -n "${mounted}" ]; then
+  return 1
+}
+if nfs_mount "${PROJECT_EXPORT}" "${WORKDIR}"; then
   vlog "project live-mounted over NFSv${mounted}: ${NFS_SRC} -> ${WORKDIR}"
+  # Never run the agent against a throwaway config: its logins/sessions would vanish.
+  if nfs_mount "${CONFIG_EXPORT}" "${CONFIG_MNT}"; then
+    vlog "${HARNESS} config live-mounted: ${NFS_SERVER}:${CONFIG_EXPORT} -> ${CONFIG_MNT}"
+  else
+    RESCUE=1
+    log "ERROR: could not live-mount the ${HARNESS} config over NFS (${NFS_SERVER}:${CONFIG_EXPORT})."
+    log "       last mount error: ${mnt_err:-<none>}"
+  fi
 else
   RESCUE=1
   log "ERROR: could not live-mount the project over NFS (${NFS_SRC})."
@@ -227,7 +235,7 @@ else
   log "       On the HOST run:  sudo ./setup-nfs.sh   (and check the firewall / project permissions)."
 fi
 
-# 6. Run the command on the serial console with a controlling terminal ------
+# 5. Run the command on the serial console with a controlling terminal ------
 if [ -n "${RESCUE}" ]; then
   # Project is NOT mounted — do NOT run the requested command in an empty dir
   # where edits would silently vanish. Drop to a clearly-labelled rescue shell.
@@ -236,10 +244,10 @@ if [ -n "${RESCUE}" ]; then
   {
     echo
     echo "############################################################"
-    echo "#  PROJECT NOT MOUNTED — rescue shell.                      #"
-    echo "#  Your project files are NOT available and changes made    #"
-    echo "#  under /work will NOT be saved. Fix NFS on the host, then  #"
-    echo "#  exit and re-run.                                          #"
+    echo "#  NFS MOUNT FAILED — rescue shell (see the error above).   #"
+    echo "#  Your project and/or agent config are NOT mounted, so     #"
+    echo "#  changes made here will NOT be saved. Fix NFS on the      #"
+    echo "#  host, then exit and re-run.                              #"
     echo "############################################################"
     echo
   } >"${CONSOLE}" 2>/dev/null
@@ -287,15 +295,15 @@ CMD_RC=$?
 # The requested command never ran in rescue mode, so never report success.
 [ -n "${RESCUE}" ] && [ "${CMD_RC}" -eq 0 ] && CMD_RC=1
 
-# 7. Clean shutdown ---------------------------------------------------------
-# Hand the exit status to run.sh via the raw status drive (vdd); fsync so it
+# 6. Clean shutdown ---------------------------------------------------------
+# Hand the exit status to run.sh via the raw status drive (vdc); fsync so it
 # reaches the host file before the reset below.
-printf '%s\n' "${CMD_RC}" | dd of=/dev/vdd conv=fsync status=none 2>/dev/null \
+printf '%s\n' "${CMD_RC}" | dd of=/dev/vdc conv=fsync status=none 2>/dev/null \
   || log "WARNING: could not record the command's exit status"
 cd /
 sync
 umount "${WORKDIR}"           2>/dev/null || umount -l "${WORKDIR}" 2>/dev/null
-umount "${CONFIG_MNT}"        2>/dev/null
+umount "${CONFIG_MNT}"        2>/dev/null || umount -l "${CONFIG_MNT}" 2>/dev/null
 umount /run/vm-meta           2>/dev/null
 sync
 vlog "command exited; shutting the VM down"

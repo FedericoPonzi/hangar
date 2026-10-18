@@ -1,93 +1,61 @@
+import json
 import unittest
 
 from test_exit_status import LauncherFixture
 
 
-class ConfigPersistenceTests(LauncherFixture):
+class LiveConfigTests(LauncherFixture):
     def setUp(self):
         super().setUp()
-        del self.env["CONFIG_READONLY"]
-        guest = self.root / "guest-config"
-        (guest / "session-state" / "abc").mkdir(parents=True)
-        (guest / "session-state" / "abc" / "events.jsonl").write_text("{}\n")
-        (guest / "config.json").write_text('{"refreshed": true}\n')
-        self.env["TEST_GUEST_CONFIG"] = str(guest)
+        self.meta = self.root / "meta"
+        self.meta.mkdir()
+        self.config_out = self.root / "vm-config.json"
+        self.env.update(TEST_META_DIR=str(self.meta), TEST_FC_CONFIG_OUT=str(self.config_out))
 
-    def assert_merged(self, merged):
-        session = self.config / "session-state" / "abc" / "events.jsonl"
-        self.assertEqual(session.exists(), merged)
-        self.assertEqual(
-            (self.config / "config.json").read_text(),
-            '{"refreshed": true}\n' if merged else "{}\n",
+    def test_config_dir_is_exported_live_not_copied(self):
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"-n {self.vm}/vmm-priv export 0 {self.project} {self.config}",
+            self.calls.read_text().splitlines(),
         )
+        self.assertEqual(
+            (self.meta / "config_export").read_text(), f"{self.staging}/0/config\n"
+        )
+        drives = json.loads(self.config_out.read_text())["drives"]
+        self.assertEqual(
+            [d["drive_id"] for d in drives], ["rootfs", "meta", "status", "scratch"]
+        )
+        files = (self.root / "vm-config.json.files").read_text()
+        self.assertNotIn("config.ext4", files)
+        self.assert_cleaned_up()
 
-    def test_default_persists_guest_state_for_existing_config(self):
-        result = self.run_launcher(0, 1, "")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_merged(True)
-
-    def test_readonly_opt_in_skips_existing_config(self):
-        self.env["CONFIG_READONLY"] = "1"
-        result = self.run_launcher(0, 1, "")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_merged(False)
-
-    def test_readonly_opt_out_persists(self):
-        self.env["CONFIG_READONLY"] = "0"
-        result = self.run_launcher(0, 1, "")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_merged(True)
-
-    def test_guest_deletions_reach_host(self):
-        (self.config / "token.json").write_text("secret\n")
-        old = self.config / "session-state" / "old"
-        old.mkdir(parents=True)
-        (old / "events.jsonl").write_text("{}\n")
-        (self.config / "link").symlink_to("config.json")
-        result = self.run_launcher(0, 1, "")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_merged(True)
-        self.assertFalse((self.config / "token.json").exists())
-        self.assertFalse(old.exists())
-        self.assertFalse((self.config / "link").is_symlink())
-
-    def test_deletion_keeps_host_changes_made_during_the_run(self):
+    def test_host_config_is_left_exactly_as_the_vm_left_it(self):
         (self.config / "token.json").write_text("old\n")
         self.env["TEST_FC_HOOK"] = (
-            f"printf 'new token\\n' > '{self.config}/token.json'; "
-            f"printf 'other\\n' > '{self.config}/other-vm.json'"
+            f"printf 'new\\n' > '{self.config}/token.json'; rm '{self.config}/config.json'"
         )
         result = self.run_launcher(0, 1, "")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.config / "token.json").read_text(), "new token\n")
-        self.assertEqual((self.config / "other-vm.json").read_text(), "other\n")
+        self.assertEqual((self.config / "token.json").read_text(), "new\n")
+        self.assertFalse((self.config / "config.json").exists())
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name.endswith(".lock")), [])
 
-    def test_empty_guest_dump_deletes_nothing(self):
-        empty = self.root / "empty-guest"
-        empty.mkdir()
-        self.env["TEST_GUEST_CONFIG"] = str(empty)
-        (self.config / "token.json").write_text("secret\n")
-        result = self.run_launcher(0, 1, "")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.config / "token.json").exists())
-        self.assertTrue((self.config / "config.json").exists())
-        self.assertIn("not propagating deletions", result.stderr)
-
-    def test_empty_config_and_empty_dump_is_quiet(self):
+    def test_missing_config_dir_is_created(self):
         (self.config / "config.json").unlink()
-        empty = self.root / "empty-guest"
-        empty.mkdir()
-        self.env["TEST_GUEST_CONFIG"] = str(empty)
+        self.config.rmdir()
         result = self.run_launcher(0, 1, "")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("WARNING", result.stderr)
+        self.assertTrue(self.config.is_dir())
 
-    def test_readonly_skip_deletes_nothing(self):
+    def test_config_readonly_is_ignored_with_a_warning(self):
         self.env["CONFIG_READONLY"] = "1"
-        (self.config / "token.json").write_text("secret\n")
         result = self.run_launcher(0, 1, "")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.config / "token.json").exists())
+        self.assertIn("CONFIG_READONLY", result.stderr)
+        self.env["CONFIG_READONLY"] = "0"
+        result = self.run_launcher(0, 1, "")
+        self.assertNotIn("CONFIG_READONLY", result.stderr)
 
 
 if __name__ == "__main__":

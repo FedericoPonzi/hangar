@@ -15,23 +15,21 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 RUN_BASE="${SCRIPT_DIR}/run"
 SLOT="${1:-}"
 STAGING_ROOT="${STAGING_ROOT:-/run/copilot-wrapper-v2}"
+PRIV_HELPER="${VMM_PRIV_DIR:-/usr/local/libexec/copilot-wrapper-v2}/vmm-priv"
 
-# Best-effort cleanup of a slot's per-VM NFS export + bind-mount. Normally run.sh's
-# own cleanup() does this, but if run.sh was itself SIGKILLed the export/bind can
-# linger (with AUTO_TEARDOWN off the NFS server stays up, so a stale per-project
-# export would keep that folder shared to the dead VM's IP). Slot -> IP and slot ->
-# staging path are deterministic (must match run.sh), so we can clean by slot.
-# Guarded by `[ -d ]` so we only invoke sudo when there's actually something to do.
+# Best-effort cleanup of a slot's per-VM NFS exports + bind-mounts. Normally run.sh's
+# own cleanup() does this, but if run.sh was itself SIGKILLed they can linger (with
+# AUTO_TEARDOWN off the NFS server stays up, so the project and agent config would
+# stay shared to the dead VM's IP). Only invokes sudo when the slot dir exists; the
+# passwordless helper is tried first, then the repo copy (which also covers a stale
+# installed helper that left something behind).
 unexport_slot() {
-  local slot="$1" staging guest_ip
-  staging="${STAGING_ROOT}/${slot}/project"
-  guest_ip="172.16.0.$(( 10 + slot ))"
-  [ -d "${staging}" ] || return 0
-  echo "  cleaning up leftover NFS export for slot ${slot} (sudo)..."
-  sudo exportfs -u "${guest_ip}:${staging}" 2>/dev/null || true
-  sudo umount "${staging}" 2>/dev/null || sudo umount -l "${staging}" 2>/dev/null || true
-  sudo rmdir "${staging}" 2>/dev/null || true
-  sudo rmdir "$(dirname "${staging}")" 2>/dev/null || true
+  local slot="$1"
+  [ -e "${STAGING_ROOT}/${slot}" ] || return 0
+  echo "  cleaning up leftover NFS exports for slot ${slot}..."
+  sudo -n "${PRIV_HELPER}" unexport "${slot}" >/dev/null 2>&1 || true
+  [ -e "${STAGING_ROOT}/${slot}" ] || return 0
+  sudo "${SCRIPT_DIR}/vmm-priv" unexport "${slot}" >/dev/null 2>&1 || true
 }
 
 shopt -s nullglob
@@ -79,7 +77,7 @@ done
 if [ "${found}" -eq 0 ]; then
   echo "No running v2-vmm VMs found."
 else
-  echo "Done. (run.sh will finish its own cleanup — NFS unexport, config merge.)"
+  echo "Done. (run.sh will finish its own cleanup — NFS unexport.)"
   echo "Tip: if your terminal looks garbled after a SIGKILL, run:  reset"
 fi
 

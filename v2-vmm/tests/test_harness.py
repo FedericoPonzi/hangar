@@ -70,18 +70,18 @@ class LauncherHarnessTests(LauncherFixture):
         self.mkfs_log = self.root / "mkfs.log"
         self.env.update(TEST_META_DIR=str(self.meta), TEST_MKFS_LOG=str(self.mkfs_log))
 
-    def config_disk_source(self):
-        for line in self.mkfs_log.read_text().splitlines():
+    def exported_config(self):
+        for line in self.calls.read_text().splitlines():
             args = line.split()
-            if "-d" in args and args[-1].endswith("config.ext4"):
-                return args[args.index("-d") + 1]
-        self.fail(self.mkfs_log.read_text())
+            if len(args) == 6 and args[1].endswith("/vmm-priv") and args[2] == "export":
+                return args[5]
+        self.fail(self.calls.read_text())
 
     def test_default_is_copilot(self):
         result = self.run_launcher(0, 1, "")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.meta / "harness").read_text(), "copilot\n")
-        self.assertEqual(self.config_disk_source(), str(self.config))
+        self.assertEqual(self.exported_config(), str(self.config))
 
     def test_other_harness_uses_its_own_config_dir(self):
         self.env["HARNESS"] = "claude"
@@ -89,7 +89,7 @@ class LauncherHarnessTests(LauncherFixture):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.meta / "harness").read_text(), "claude\n")
         default = self.root / "dev" / "claude_config"
-        self.assertEqual(self.config_disk_source(), str(default))
+        self.assertEqual(self.exported_config(), str(default))
         self.assertTrue(default.is_dir())
 
     def test_agent_config_dir_overrides(self):
@@ -97,7 +97,7 @@ class LauncherHarnessTests(LauncherFixture):
         self.env.update(HARNESS="codex", AGENT_CONFIG_DIR=str(custom))
         result = self.run_launcher(0, 1, "")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.config_disk_source(), str(custom))
+        self.assertEqual(self.exported_config(), str(custom))
 
     def test_unknown_harness_is_rejected_before_boot(self):
         self.env["HARNESS"] = "bogus"

@@ -68,19 +68,6 @@ esac
         for tool in ("exportfs", "mount", "umount"):
             self.write_command(self.bin / tool, f'printf "{tool} %s\\n" "$*" >> "$TEST_CALLS"\n')
         self.write_command(self.bin / "ip", "exit 0\n")
-        # Config write-back: rdump yields TEST_GUEST_CONFIG; rsync merges by copying.
-        self.write_command(
-            self.bin / "debugfs",
-            """
-case "${2:-}" in
-  "rdump / "*) [ -z "${TEST_GUEST_CONFIG:-}" ] || cp -a "$TEST_GUEST_CONFIG/." "${2#rdump / }/" ;;
-esac
-""",
-        )
-        self.write_command(
-            self.bin / "rsync",
-            'src=${*: -2:1}; dst=${*: -1}; cp -a "${src}." "${dst}"\n',
-        )
         self.meta_cmd = self.root / "meta-cmd"
         self.write_command(
             self.bin / "mkfs.ext4",
@@ -200,7 +187,6 @@ exit "$TEST_FC_STATUS"
             "HOME": str(self.root),
             "NO_AUTO_SETUP": "1",
             "AUTO_TEARDOWN": "0",
-            "CONFIG_READONLY": "1",
             "HOST_COPILOT_DIR": str(self.config),
             "STAGING_ROOT": str(self.staging),
             "VMM_PRIV_DIR": str(self.root / "no-priv-helper"),
@@ -261,8 +247,10 @@ exit "$TEST_FC_STATUS"
         self.assertEqual(list(run.glob("fc-*.pid")), [])
         self.assertEqual(list(run.glob("starting.*")), [])
         calls = self.calls.read_text().splitlines()
-        unexports = [line for line in calls if line.startswith("exportfs -u ")]
-        self.assertEqual(len(unexports), 2, calls)
+        for kind in ("project", "config"):
+            unexports = [l for l in calls if l.startswith("exportfs -u ") and l.endswith(f"/0/{kind}")]
+            # Once when claiming the slot, once on exit.
+            self.assertEqual(len(unexports), 2, calls)
         self.assertFalse((self.staging / "0").exists())
 
 

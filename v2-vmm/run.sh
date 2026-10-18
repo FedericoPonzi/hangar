@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh — boot the Copilot CLI inside a Firecracker microVM.
+# run.sh — boot an agent CLI (Copilot by default; see HARNESS) inside a Firecracker microVM.
 #
 #   ./run.sh                       # current dir, default `copilot --banner`
 #   ./run.sh ~/my-project          # specific project dir
@@ -16,8 +16,8 @@
 #
 # The project can live ANYWHERE on your filesystem. run.sh exports ONLY that one
 # folder, ONLY to this VM's IP, for the lifetime of the VM, then unexports it on
-# exit. Nothing else is ever shared. Copilot's auth/config persists in its own
-# small disk image, copied in on start and merged back on exit.
+# exit. The agent's auth/config dir (see AGENT_CONFIG_DIR) is live-mounted the same
+# way, so its state is saved as it's written. Nothing else is ever shared.
 #
 # Concurrency: run as many instances as the tap pool allows (default 8). Each gets
 # its own scratch disk (over the shared read-only rootfs), tap + guest IP, and per-VM NFS export. NFS makes shared
@@ -56,11 +56,6 @@ CLIP_DIR="${SCRIPT_DIR}/../common/clipboard"
 #   logging, and the chatty host-/guest-side progress lines. Real errors, warnings
 #   and the NFS rescue banner are still shown (Firecracker's log is dumped if it
 #   exits abnormally).
-# CONFIG_READONLY (default OFF; set CONFIG_READONLY=1 to opt in) -> don't write the
-#   VM's Copilot state (sessions, history, settings, auth) back to the host on exit
-#   IF the host config dir was non-empty when the VM started. The very first time
-#   you authenticate (host config empty), or when argv contains an auth/login word,
-#   it IS written back so the login persists. By default everything is merged back.
 # CLIPBOARD (default ON; set CLIPBOARD=0 to opt out) -> let the guest copy text to
 #   your host clipboard: its `xclip` forwards over vsock to clip-bridge.py, which
 #   pipes into wl-copy/xclip/xsel. One-way: the guest can never read your clipboard.
@@ -71,8 +66,10 @@ CLIP_DIR="${SCRIPT_DIR}/../common/clipboard"
 #   re-provisions automatically. (The deprecated NO_AUTO_TEARDOWN is still honoured.)
 QUIET=${QUIET-1}
 case "${QUIET}" in 0|false|no|off|"") QUIET="" ;; *) QUIET=1 ;; esac
-CONFIG_READONLY=${CONFIG_READONLY-}
-case "${CONFIG_READONLY}" in 0|false|no|off|"") CONFIG_READONLY="" ;; *) CONFIG_READONLY=1 ;; esac
+case "${CONFIG_READONLY:-}" in
+  0|false|no|off|"") ;;
+  *) echo "run.sh: CONFIG_READONLY is no longer supported (the config dir is live-mounted); ignoring it." >&2 ;;
+esac
 CLIPBOARD=${CLIPBOARD-1}
 case "${CLIPBOARD}" in 0|false|no|off|"") CLIPBOARD="" ;; *) CLIPBOARD=1 ;; esac
 AUTO_TEARDOWN=${AUTO_TEARDOWN-}
@@ -89,7 +86,7 @@ if ! harness_load "${HARNESS}" /home/appuser; then
 fi
 
 # Persistent agent auth/state — a plain host DIRECTORY per harness (inspectable,
-# shared by all instances). Copied into a per-VM disk on start, merged back on exit.
+# shared by all instances), live-mounted into the VM over NFS like the project.
 if [ "${HARNESS}" = copilot ]; then
   CONFIG_DIR=${AGENT_CONFIG_DIR:-${HOST_COPILOT_DIR:-"${HOME}/dev/copilot_config"}}
 else
@@ -128,8 +125,6 @@ RUN_DIR=$(mktemp -d "${RUN_BASE}/run.XXXXXX")
 # by the full cleanup() trap once the NFS export is live.
 trap 'rm -rf "${RUN_DIR}"; rm -f "${STARTING_MARKER}"' EXIT
 SCRATCH_DISK="${RUN_DIR}/scratch.ext4"
-CONFIG_DISK="${RUN_DIR}/config.ext4"
-CONFIG_MANIFEST="${RUN_DIR}/config.manifest"
 META_DISK="${RUN_DIR}/meta.ext4"
 # Raw (no filesystem) drive the guest writes the command's exit status to.
 STATUS_DISK="${RUN_DIR}/status.img"
@@ -259,8 +254,6 @@ if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
   die "/dev/kvm is not accessible. Add yourself: sudo usermod -aG kvm \$USER"
 fi
 command -v mkfs.ext4 >/dev/null || die "mkfs.ext4 (e2fsprogs) is required."
-command -v debugfs   >/dev/null || die "debugfs (e2fsprogs) is required."
-command -v rsync     >/dev/null || die "rsync is required (used to persist auth/config)."
 command -v flock     >/dev/null || die "flock (util-linux) is required."
 command -v realpath  >/dev/null || die "realpath (coreutils) is required."
 command -v sudo      >/dev/null || die "sudo is required (used to export your project over NFS)."
@@ -275,6 +268,8 @@ if [ ! -r "${WORK_REAL}" ] || [ ! -x "${WORK_REAL}" ]; then
   die "project '${WORK_REAL}' must be readable and traversable by your user ($(id -un)).
        NFS squashes the VM's root to your UID/GID, so it can't enter a dir you can't."
 fi
+mkdir -p "${CONFIG_DIR}" || die "cannot create the ${HARNESS} config dir '${CONFIG_DIR}'."
+CONFIG_REAL=$(realpath "${CONFIG_DIR}")
 HOST_UID=$(id -u)
 HOST_GID=$(id -g)
 
@@ -297,9 +292,9 @@ GUEST_IP="172.16.0.$(( 10 + TAP_INDEX ))"
 GUEST_MAC=$(printf 'AA:FC:00:00:00:%02x' "$(( TAP_INDEX + 1 ))")
 ip link show "${TAP_DEV}" >/dev/null 2>&1 || die "tap '${TAP_DEV}' missing. Run: sudo ./setup-net.sh"
 
-# --- Export ONLY this project, ONLY to this VM, over NFS --------------------
-# vmm-priv bind-mounts the project under a root-owned, slot-keyed staging dir (so
-# the guest never learns your real host path) and exports it to just this VM's IP,
+# --- Export ONLY this project + the agent config, ONLY to this VM, over NFS --
+# vmm-priv bind-mounts both under a root-owned, slot-keyed staging dir (so the
+# guest never learns your real host paths) and exports them to just this VM's IP,
 # squashing every guest user to you. Claiming a slot first clears any export a
 # crashed run left behind.
 
@@ -359,36 +354,13 @@ infra_teardown_if_idle() {
     fi
   )
 }
-STAGING=$(sudo -n "${HELPER}" export "${TAP_INDEX}" "${WORK_REAL}") && [ -n "${STAGING}" ] \
+EXPORTS=$(sudo -n "${HELPER}" export "${TAP_INDEX}" "${WORK_REAL}" "${CONFIG_REAL}") \
+  && { read -r STAGING; read -r CONFIG_STAGING; } <<< "${EXPORTS}" \
+  && [ -n "${STAGING}" ] && [ -n "${CONFIG_STAGING}" ] \
   || { [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null || true; nfs_unexport
-       die "failed to export project over NFS (is the NFS server running? try: sudo ./setup-nfs.sh)"; }
-
-# Apply deletions made inside the VM: a path the VM was given (CONFIG_MANIFEST) but
-# no longer has is removed from the host — but only if the host copy is unchanged
-# since launch, so another VM's newer write is never lost. Caller holds the lock.
-propagate_config_deletions() {
-  local guest=$1 path meta i dirs=()
-  [ -s "${CONFIG_MANIFEST}" ] || return 0
-  if [ -z "$(find "${guest}" -mindepth 1 -print -quit)" ]; then
-    echo "WARNING: the VM's config came back empty; not propagating deletions." >&2
-    return 0
-  fi
-  while IFS= read -r -d '' path && IFS= read -r -d '' meta; do
-    if [ -e "${guest}/${path}" ] || [ -L "${guest}/${path}" ]; then continue; fi
-    if [ "${meta##* }" = d ]; then
-      dirs+=("${path}")
-    elif [ "$(find "${CONFIG_DIR}/${path}" -maxdepth 0 -printf '%T@ %s %y' 2>/dev/null)" = "${meta}" ]; then
-      rm -f "${CONFIG_DIR}/${path}"
-    fi
-  done < "${CONFIG_MANIFEST}"
-  # Deepest first; rmdir keeps any directory that still holds something.
-  for (( i=${#dirs[@]}-1; i>=0; i-- )); do
-    rmdir "${CONFIG_DIR}/${dirs[i]}" 2>/dev/null || true
-  done
-}
+       die "failed to export the project and ${HARNESS} config over NFS (is the NFS server running? try: sudo ./setup-nfs.sh)"; }
 
 # From here on, ANY exit must tear the export/bind down and stop the keepalive.
-# (Also merges Copilot auth/config back out — but only once that disk exists.)
 cleanup() {
   [ -n "${CLEANED_UP:-}" ] && return 0
   CLEANED_UP=1
@@ -408,35 +380,6 @@ cleanup() {
     kill "${CLIP_PID}" 2>/dev/null || true
     wait "${CLIP_PID}" 2>/dev/null || true
   fi
-  if [ -f "${CONFIG_DISK}" ]; then
-    if [ -n "${CONFIG_READONLY:-}" ] && [ -n "${CONFIG_PREEXISTING:-}" ] && [ -z "${CONFIG_FORCE_WRITEBACK:-}" ]; then
-      # Host was already authenticated at launch and the user asked for read-only
-      # config — skip the write-back to save time. (First-time auth, or an explicit
-      # auth/login command, still falls through to the merge below, so logins are
-      # never lost.)
-      say "==> Skipping ${HARNESS} auth/config write-back (CONFIG_READONLY=1; host already authenticated)"
-    else
-      say ""
-      say "==> Merging ${HARNESS} auth/config back to ${CONFIG_DIR}"
-      local cout
-      cout=$(mktemp -d)
-      if debugfs -R "rdump / ${cout}" "${CONFIG_DISK}" >/dev/null 2>&1; then
-        rm -rf "${cout}/lost+found"
-        # Short lock so two finishing VMs don't interleave merges. -u keeps the NEWER
-        # file (mtimes are preserved end-to-end), so a stale snapshot can't clobber a
-        # freshly refreshed token.
-        (
-          exec 8>"${CONFIG_DIR}.lock"
-          flock 8
-          propagate_config_deletions "${cout}"
-          rsync -au --exclude 'lost+found' "${cout}/" "${CONFIG_DIR}/"
-        )
-      else
-        echo "WARNING: could not read the config disk back (auth changes may be lost)." >&2
-      fi
-      rm -rf "${cout}"
-    fi
-  fi
   rm -rf "${RUN_DIR}"
 }
 trap cleanup EXIT
@@ -449,37 +392,6 @@ trap cleanup EXIT
 say "==> Preparing instance scratch disk (slot ${TAP_INDEX}, ${GUEST_IP})"
 truncate -s "${SCRATCH_MB}M" "${SCRATCH_DISK}"
 mkfs.ext4 -F -q -O ^has_journal "${SCRATCH_DISK}"
-
-# --- Copilot config: copy the host directory IN ----------------------------
-# Lock against a concurrent VM's merge-back (cleanup() rsyncs into CONFIG_DIR
-# under the same lock) so we never snapshot a half-written config directory.
-mkdir -p "${CONFIG_DIR}"
-# Record whether the host config already holds auth BEFORE this VM runs. Used by
-# CONFIG_READONLY=1 to decide if the exit-time write-back can be skipped (it only
-# skips when auth already existed; first-time logins are always written back).
-CONFIG_PREEXISTING=""
-if [ -n "$(find "${CONFIG_DIR}" -mindepth 1 ! -name 'lost+found' -print -quit 2>/dev/null)" ]; then
-  CONFIG_PREEXISTING=1
-fi
-# If the user explicitly invoked an auth/login command, always write the config
-# back even under CONFIG_READONLY — otherwise a deliberate (re)login would be
-# silently discarded just because the config dir was already non-empty.
-CONFIG_FORCE_WRITEBACK=""
-for _arg in "$@"; do
-  case "${_arg}" in
-    auth|login|logout|signin|sign-in) CONFIG_FORCE_WRITEBACK=1 ;;
-  esac
-done
-(
-  exec 8>"${CONFIG_DIR}.lock"
-  flock 8
-  find "${CONFIG_DIR}" -mindepth 1 -path "${CONFIG_DIR}/lost+found" -prune -o \
-    -printf '%P\0%T@ %s %y\0' > "${CONFIG_MANIFEST}"
-  cfg_mb=$(du -sm "${CONFIG_DIR}" 2>/dev/null | cut -f1)
-  cfg_mb=$(( cfg_mb * 2 + 256 ))
-  truncate -s "${cfg_mb}M" "${CONFIG_DISK}"
-  mkfs.ext4 -F -q -d "${CONFIG_DIR}" "${CONFIG_DISK}"
-)
 
 # --- Metadata disk: project name + network + NFS + command -----------------
 # Each value is a raw file (read with `cat` in the guest, never sourced).
@@ -494,6 +406,7 @@ printf '%s\n' "${GATEWAY_IP}"              > "${META_SRC}/gateway"
 printf '%s\n' "${TAP_INDEX}"               > "${META_SRC}/instance_id"
 printf '%s\n' "${NFS_SERVER}"              > "${META_SRC}/nfs_server"
 printf '%s\n' "${STAGING}"                 > "${META_SRC}/project_export"
+printf '%s\n' "${CONFIG_STAGING}"          > "${META_SRC}/config_export"
 printf '%s\n' "${HOST_UID}"                > "${META_SRC}/host_uid"
 printf '%s\n' "${HOST_GID}"                > "${META_SRC}/host_gid"
 # Host terminal size -> the guest serial console gets a real winsize. Without it
@@ -537,7 +450,6 @@ sed_rep() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 sed -e "s|@KERNEL@|$(sed_rep "${KERNEL}")|g" \
     -e "s|@ROOTFS@|$(sed_rep "${ROOTFS}")|g" \
     -e "s|@SCRATCH_DISK@|$(sed_rep "${SCRATCH_DISK}")|g" \
-    -e "s|@CONFIG_DISK@|$(sed_rep "${CONFIG_DISK}")|g" \
     -e "s|@META_DISK@|$(sed_rep "${META_DISK}")|g" \
     -e "s|@STATUS_DISK@|$(sed_rep "${STATUS_DISK}")|g" \
     -e "s|@TAP_DEV@|$(sed_rep "${TAP_DEV}")|g" \
@@ -598,7 +510,7 @@ echo "${FC_PID}" > "${FC_PID_FILE}"
 rm -f "${STARTING_MARKER}"
 # If run.sh itself is signalled (e.g. an external `kill`), tear the VMM down and
 # WAIT for it to fully exit before falling through to cleanup() — otherwise we'd
-# unexport NFS / merge config / delete disks while Firecracker is still running.
+# unexport NFS / delete disks while Firecracker is still running.
 terminate_fc() {
   trap - INT TERM
   kill -TERM "${FC_PID}" 2>/dev/null || true

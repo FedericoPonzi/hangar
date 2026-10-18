@@ -49,8 +49,8 @@ HOST                                   FIRECRACKER microVM
 ```
 
 - `install-mcp.sh` installs `godot-mcp` + `supergateway` here and writes a `godot`
-  entry into `~/dev/copilot_config/mcp-config.json`. `run.sh` packs that directory
-  into the VM's config disk each run, so it appears at `~/.copilot/mcp-config.json`
+  entry into `~/dev/copilot_config/mcp-config.json`. `run.sh` live-mounts that
+  directory at `~/.copilot` in the VM, so it appears at `~/.copilot/mcp-config.json`
   inside the guest.
 - `start-mcp.sh` runs `supergateway` (stateful Streamable HTTP) wrapping
   `godot-mcp` on the host, and opens the host firewall for tcp/4873 on the

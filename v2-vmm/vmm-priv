@@ -3,8 +3,9 @@
 # rule. Installed root-owned by install-privileged.sh; never grant sudo on the
 # repo copy (it's writable by you, so that would be a root shell).
 #
-#   vmm-priv export SLOT PROJECT   # bind PROJECT at the slot's staging dir, export it
-#                                  # to the slot's guest IP only; prints the path
+#   vmm-priv export SLOT PROJECT CONFIG   # bind PROJECT and the agent's CONFIG dir at
+#                                         # the slot's staging dirs, export both to the
+#                                         # slot's guest IP only; prints both paths
 #   vmm-priv unexport SLOT
 #   vmm-priv setup-net | setup-nfs | teardown
 #
@@ -29,11 +30,12 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 die() { echo "vmm-priv: $*" >&2; exit 2; }
 
 # Run as the sudo caller, so path lookups and access checks use their permissions.
+# Never hand it the pinned directory fds.
 as_caller() {
   if [ -n "${ROOT}" ]; then
-    setpriv --reuid="${SUDO_UID}" --regid="${SUDO_GID}" --init-groups -- "$@"
+    setpriv --reuid="${SUDO_UID}" --regid="${SUDO_GID}" --init-groups -- "$@" 3<&- 4<&-
   else
-    "$@"
+    "$@" 3<&- 4<&-
   fi
 }
 
@@ -50,14 +52,40 @@ slot_arg() {
   [[ "${1}" =~ ^[0-9]{1,3}$ ]] && [ "$(( 10#$1 ))" -le 200 ] || die "invalid slot '${1}'"
   SLOT=$(( 10#$1 ))
   GUEST_IP="172.16.0.$(( 10 + SLOT ))"
-  STAGING="${STAGING_ROOT}/${SLOT}/project"
+  SLOT_DIR="${STAGING_ROOT}/${SLOT}"
 }
 
 do_unexport() {
-  exportfs -u "${GUEST_IP}:${STAGING}" >/dev/null 2>&1 || true
-  umount "${STAGING}" 2>/dev/null || umount -l "${STAGING}" 2>/dev/null || true
-  rmdir "${STAGING}" 2>/dev/null || true
-  rmdir "$(dirname "${STAGING}")" 2>/dev/null || true
+  local kind dir
+  for kind in project config; do
+    dir="${SLOT_DIR}/${kind}"
+    exportfs -u "${GUEST_IP}:${dir}" >/dev/null 2>&1 || true
+    umount "${dir}" 2>/dev/null || umount -l "${dir}" 2>/dev/null || true
+    rmdir "${dir}" 2>/dev/null || true
+  done
+  rmdir "${SLOT_DIR}" 2>/dev/null || true
+}
+
+# pin_dir FD LABEL PATH: open PATH as directory FD after checking the caller may read it.
+# ("/." refuses anything but a directory without opening it.) The caller must, right
+# now, see that same directory at the resolved path, and binding the pinned fd means a
+# path swapped afterwards (e.g. for a symlink into a directory the caller can't enter)
+# can't change what's exported.
+pin_dir() {
+  local fd=$1 label=$2 dir pinned seen
+  case "$3" in /*) ;; *) die "${label} must be an absolute path" ;; esac
+  dir=$(as_caller realpath -e -- "$3" 2>/dev/null) || die "${label} '$3' does not exist or you cannot reach it"
+  [ "${dir}" != / ] || die "refusing to export /"
+  case "${dir}/" in "${STAGING_ROOT}/"*) die "refusing to export the staging area" ;; esac
+  # Group the redirect: a bare `exec 3<x 2>/dev/null` would silence stderr for good.
+  case "${fd}" in
+    3) { exec 3<"${dir}/."; } 2>/dev/null ;;
+    4) { exec 4<"${dir}/."; } 2>/dev/null ;;
+  esac || die "${label} '${dir}' is not a directory"
+  pinned=$(stat -L -c '%d:%i' "/proc/self/fd/${fd}")
+  seen=$(as_caller sh -c 'test -r "$1/." && test -x "$1/." && stat -c "%d:%i" -- "$1/."' _ "${dir}" 2>/dev/null) \
+    || die "you cannot read '${dir}'"
+  [ "${seen}" = "${pinned}" ] || die "${label} '${dir}' changed while exporting it"
 }
 
 with_lock() {
@@ -73,36 +101,28 @@ cmd=${1:-}
 [ "$#" -gt 0 ] && shift
 case "${cmd}" in
   export)
-    [ "$#" -eq 2 ] || die "usage: export SLOT PROJECT"
+    [ "$#" -eq 3 ] || die "usage: export SLOT PROJECT CONFIG"
     slot_arg "$1"
     [[ "${SUDO_UID:-}" =~ ^[1-9][0-9]*$ ]] || die "must be run via sudo by a non-root user"
     [[ "${SUDO_GID:-}" =~ ^[0-9]+$ ]] || die "missing SUDO_GID"
-    case "$2" in /*) ;; *) die "project must be an absolute path" ;; esac
-    PROJECT=$(as_caller realpath -e -- "$2" 2>/dev/null) || die "project '$2' does not exist or you cannot reach it"
-    [ "${PROJECT}" != / ] || die "refusing to export /"
-    case "${PROJECT}/" in "${STAGING_ROOT}/"*) die "refusing to export the staging area" ;; esac
-    # Pin the directory ("/." refuses anything but a directory without opening it),
-    # then require that the caller, right now, sees that same directory at PROJECT
-    # and can read it. Binding the pinned fd means a path swapped afterwards (e.g.
-    # for a symlink into a directory the caller can't enter) can't change what's
-    # exported.
-    exec 3<"${PROJECT}/." 2>/dev/null || die "project '${PROJECT}' is not a directory"
-    pinned=$(stat -L -c '%d:%i' /proc/self/fd/3)
-    seen=$(as_caller sh -c 'test -r "$1/." && test -x "$1/." && stat -c "%d:%i" -- "$1/."' _ "${PROJECT}" 3<&- 2>/dev/null) \
-      || die "you cannot read '${PROJECT}'"
-    [ "${seen}" = "${pinned}" ] || die "project '${PROJECT}' changed while exporting it"
+    pin_dir 3 project "$2"
+    pin_dir 4 config "$3"
     ip link show "${TAP_PREFIX}${SLOT}" >/dev/null 2>&1 || die "tap ${TAP_PREFIX}${SLOT} does not exist"
-    opts="rw,sync,no_subtree_check,sec=sys,all_squash,anonuid=${SUDO_UID},anongid=${SUDO_GID},fsid=$(( 100 + SLOT ))"
+    opts="rw,sync,no_subtree_check,sec=sys,all_squash,anonuid=${SUDO_UID},anongid=${SUDO_GID}"
     with_lock
     do_unexport
-    # The slot dir is private so the bind is never browsable on the host.
-    if ! { mkdir -p -m 0700 "$(dirname "${STAGING}")" && mkdir -p "${STAGING}" \
-        && mount --no-canonicalize --bind /proc/self/fd/3 "${STAGING}" \
-        && exportfs -o "${opts}" "${GUEST_IP}:${STAGING}" 3<&-; } >&2; then
+    # The slot dir is private so the binds are never browsable on the host.
+    # fsids: project 100+slot, config 400+slot (slot <= 200, so never shared).
+    if ! { mkdir -p -m 0700 "${SLOT_DIR}" \
+        && mkdir -p "${SLOT_DIR}/project" "${SLOT_DIR}/config" \
+        && mount --no-canonicalize --bind /proc/self/fd/3 "${SLOT_DIR}/project" \
+        && mount --no-canonicalize --bind /proc/self/fd/4 "${SLOT_DIR}/config" \
+        && exportfs -o "${opts},fsid=$(( 100 + SLOT ))" "${GUEST_IP}:${SLOT_DIR}/project" 3<&- 4<&- \
+        && exportfs -o "${opts},fsid=$(( 400 + SLOT ))" "${GUEST_IP}:${SLOT_DIR}/config" 3<&- 4<&-; } >&2; then
       do_unexport
-      die "failed to export '${PROJECT}'"
+      die "failed to export '$2' and '$3'"
     fi
-    printf '%s\n' "${STAGING}"
+    printf '%s\n' "${SLOT_DIR}/project" "${SLOT_DIR}/config"
     ;;
   unexport)
     [ "$#" -eq 1 ] || die "usage: unexport SLOT"
@@ -119,5 +139,5 @@ case "${cmd}" in
     run_script teardown-nfs.sh
     run_script teardown-net.sh
     ;;
-  *) die "usage: vmm-priv export SLOT PROJECT | unexport SLOT | setup-net | setup-nfs | teardown" ;;
+  *) die "usage: vmm-priv export SLOT PROJECT CONFIG | unexport SLOT | setup-net | setup-nfs | teardown" ;;
 esac

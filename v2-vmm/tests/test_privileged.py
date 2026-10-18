@@ -26,6 +26,8 @@ class HelperFixture(unittest.TestCase):
         self.calls.write_text("")
         self.project = self.root / "project"
         self.project.mkdir()
+        self.config = self.root / "config"
+        self.config.mkdir()
         for tool in ("exportfs", "mount", "umount"):
             write_command(self.bin / tool, f'printf "{tool} %s\\n" "$*" >> "$TEST_CALLS"\n')
         write_command(self.bin / "ip", '[ -z "${TEST_NO_TAP:-}" ]\n')
@@ -57,36 +59,44 @@ class HelperTests(HelperFixture):
     def test_export_derives_everything_from_the_slot_and_caller(self):
         link = self.root / "link"
         link.symlink_to(self.project)
-        result = self.helper("export", "3", str(link))
+        result = self.helper("export", "3", str(link), str(self.config))
         self.assertEqual(result.returncode, 0, result.stderr)
         staging = self.staging / "3" / "project"
-        self.assertEqual(result.stdout.strip(), str(staging))
+        config = self.staging / "3" / "config"
+        self.assertEqual(result.stdout.splitlines(), [str(staging), str(config)])
         self.assertTrue(staging.is_dir())
+        self.assertTrue(config.is_dir())
         calls = self.calls.read_text().splitlines()
         self.assertIn(f"mount --no-canonicalize --bind /proc/self/fd/3 {staging}", calls)
+        self.assertIn(f"mount --no-canonicalize --bind /proc/self/fd/4 {config}", calls)
         self.assertEqual((self.staging / "3").stat().st_mode & 0o777, 0o700)
-        self.assertIn(
-            "exportfs -o rw,sync,no_subtree_check,sec=sys,all_squash,"
-            f"anonuid=4242,anongid=4343,fsid=103 172.16.0.13:{staging}",
-            calls,
-        )
+        opts = "rw,sync,no_subtree_check,sec=sys,all_squash,anonuid=4242,anongid=4343"
+        self.assertIn(f"exportfs -o {opts},fsid=103 172.16.0.13:{staging}", calls)
+        self.assertIn(f"exportfs -o {opts},fsid=403 172.16.0.13:{config}", calls)
 
     def test_export_rejects_bad_arguments(self):
         afile = self.root / "file"
         afile.write_text("x")
         inside = self.staging / "inside"
         inside.mkdir()
+        p, c = str(self.project), str(self.config)
         cases = {
-            "non-numeric slot": ("export", "abc", str(self.project)),
-            "negative slot": ("export", "-1", str(self.project)),
-            "injected slot": ("export", "1;x", str(self.project)),
-            "huge slot": ("export", "9999", str(self.project)),
-            "relative project": ("export", "0", "project"),
-            "missing project": ("export", "0", str(self.root / "nope")),
-            "file project": ("export", "0", str(afile)),
-            "filesystem root": ("export", "0", "/"),
-            "staging root": ("export", "0", str(inside)),
-            "extra args": ("export", "0", str(self.project), "x"),
+            "non-numeric slot": ("export", "abc", p, c),
+            "negative slot": ("export", "-1", p, c),
+            "injected slot": ("export", "1;x", p, c),
+            "huge slot": ("export", "9999", p, c),
+            "relative project": ("export", "0", "project", c),
+            "missing project": ("export", "0", str(self.root / "nope"), c),
+            "file project": ("export", "0", str(afile), c),
+            "filesystem root": ("export", "0", "/", c),
+            "staging root": ("export", "0", str(inside), c),
+            "no config": ("export", "0", p),
+            "relative config": ("export", "0", p, "config"),
+            "missing config": ("export", "0", p, str(self.root / "nope")),
+            "file config": ("export", "0", p, str(afile)),
+            "root config": ("export", "0", p, "/"),
+            "staging config": ("export", "0", p, str(inside)),
+            "extra args": ("export", "0", p, c, "x"),
             "unknown command": ("chmod", "0"),
             "no command": (),
         }
@@ -103,10 +113,11 @@ class HelperTests(HelperFixture):
         locked.chmod(0o000)
         self.addCleanup(locked.chmod, 0o755)
         for path in (locked, locked / "inner"):
-            with self.subTest(path=path):
-                result = self.helper("export", "0", str(path))
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(self.calls.read_text(), "")
+            for args in ((str(path), str(self.config)), (str(self.project), str(path))):
+                with self.subTest(args=args):
+                    result = self.helper("export", "0", *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.calls.read_text(), "")
 
     def test_export_requires_existing_tap_and_sudo_caller(self):
         for name, env in {
@@ -115,17 +126,19 @@ class HelperTests(HelperFixture):
             "root caller": {"SUDO_UID": "0"},
         }.items():
             with self.subTest(name):
-                result = self.helper("export", "0", str(self.project), **env)
+                result = self.helper("export", "0", str(self.project), str(self.config), **env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.calls.read_text(), "")
 
     def test_unexport_tears_down_the_slot(self):
-        self.assertEqual(self.helper("export", "2", str(self.project)).returncode, 0)
+        exported = self.helper("export", "2", str(self.project), str(self.config))
+        self.assertEqual(exported.returncode, 0, exported.stderr)
         self.calls.write_text("")
         result = self.helper("unexport", "2")
         self.assertEqual(result.returncode, 0, result.stderr)
-        staging = self.staging / "2" / "project"
-        self.assertIn(f"exportfs -u 172.16.0.12:{staging}", self.calls.read_text())
+        for kind in ("project", "config"):
+            staging = self.staging / "2" / kind
+            self.assertIn(f"exportfs -u 172.16.0.12:{staging}", self.calls.read_text())
         self.assertFalse((self.staging / "2").exists())
 
     def test_setup_and_teardown_run_the_installed_scripts(self):
@@ -254,12 +267,15 @@ esac
             self.sudo_calls(),
             [
                 f"sudo -n -l {helper}",
-                f"sudo -n {helper} export 0 {self.project}",
+                f"sudo -n {helper} export 0 {self.project} {self.config}",
                 f"sudo -n {helper} unexport 0",
             ],
         )
         self.assertIn(f"--bind /proc/self/fd/3 {staging}", self.calls.read_text())
         self.assertEqual((self.meta / "project_export").read_text().strip(), str(staging))
+        self.assertEqual(
+            (self.meta / "config_export").read_text().strip(), str(self.staging / "0" / "config")
+        )
         self.assertFalse((self.staging / "0").exists())
         self.assertNotIn("install-privileged", result.stderr)
 
@@ -299,12 +315,36 @@ esac
                 self.assertEqual(result.returncode, 0, result.stderr)
                 calls = self.sudo_calls()
                 self.assertIn("sudo -v", calls)
-                self.assertIn(f"sudo -n {self.vm}/vmm-priv export 0 {self.project}", calls)
+                self.assertIn(f"sudo -n {self.vm}/vmm-priv export 0 {self.project} {self.config}", calls)
                 self.assertFalse([c for c in calls if f"{self.priv}/vmm-priv " in c], calls)
                 if name == "no sudoers rule":
                     self.assertIn(f"sudo -n -l {self.priv}/vmm-priv", calls)
                 self.assertIn("sudo ./install-privileged.sh", result.stderr)
 
+
+
+class StopTests(LauncherFixture):
+    def test_stop_cleans_both_exports_of_a_killed_run(self):
+        firecracker = self.bin / "firecracker"
+        shutil.copy("/bin/sleep", firecracker)
+        vmm = subprocess.Popen([str(firecracker), "30"])
+        self.addCleanup(vmm.kill)
+        run = self.vm / "run"
+        run.mkdir()
+        (run / "fc-0.pid").write_text(f"{vmm.pid}\n")
+        for kind in ("project", "config"):
+            (self.staging / "0" / kind).mkdir(parents=True)
+        result = subprocess.run(
+            ["bash", str(self.vm / "stop.sh"), "0"],
+            env=self.env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        vmm.wait(timeout=5)
+        calls = self.calls.read_text()
+        for kind in ("project", "config"):
+            self.assertIn(f"exportfs -u 172.16.0.10:{self.staging}/0/{kind}", calls)
+        self.assertFalse((self.staging / "0").exists())
+        self.assertNotIn("config merge", result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

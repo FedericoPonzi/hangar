@@ -84,7 +84,7 @@ TRICKY_ARGV = (
 class HostSmokeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for command in ("sudo", "ip", "mkfs.ext4", "debugfs", "rsync", "flock"):
+        for command in ("sudo", "ip", "mkfs.ext4", "flock"):
             if shutil.which(command) is None:
                 raise RuntimeError(f"Missing host prerequisite: {command}")
         if not os.access("/dev/kvm", os.R_OK | os.W_OK):
@@ -194,6 +194,7 @@ class HostSmokeTests(unittest.TestCase):
                         "echo rw > /var/tmp/root-write && cat /var/tmp/root-write > root-write; "
                         f"printf 'state\\n' > \"$HOME/.{harness}/smoke-state\"; "
                         f"rm \"$HOME/.{harness}/smoke-delete\"; "
+                        f"stat -f -c %T \"$HOME/.{harness}\" > config-fstype; "
                         "command -v copilot claude gemini codex | wc -l > agents-out; "
                         "printf 'clip ✓' | xclip -selection clipboard; "
                         "printf '%s\\0' \"$@\" > argv-out; "
@@ -264,6 +265,8 @@ class HostSmokeTests(unittest.TestCase):
                 )
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 self.assertFalse((config / "smoke-delete").exists())
+                # Live-mounted, not a copy that's merged back on exit.
+                self.assertEqual((project / "config-fstype").read_text(), "nfs\n")
                 self.assertEqual((project / "agents-out").read_text().strip(), "4")
                 deadline = time.monotonic() + 10
                 while not (project / "clip-out").exists() and time.monotonic() < deadline:

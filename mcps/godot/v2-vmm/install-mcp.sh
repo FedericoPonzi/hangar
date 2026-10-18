@@ -24,8 +24,8 @@ fi
 echo "Installing godot-mcp and supergateway in ${SCRIPT_DIR}..."
 npm install --silent godot-mcp supergateway
 
-# Where run.sh reads the Copilot config from (it packs this dir into the VM's
-# config disk each run). MUST match run.sh's HOST_COPILOT_DIR / CONFIG_DIR.
+# Where run.sh reads the Copilot config from (it live-mounts this dir at
+# ~/.copilot in the VM). MUST match run.sh's HOST_COPILOT_DIR / CONFIG_DIR.
 HOST_COPILOT_HOME="${HOST_COPILOT_DIR:-${HOME}/dev/copilot_config}"
 GATEWAY_IP="${GATEWAY_IP:-172.16.0.1}"
 MCP_PORT="${MCP_PORT:-4873}"

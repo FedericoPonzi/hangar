@@ -11,12 +11,6 @@
       "is_read_only": true
     },
     {
-      "drive_id": "config",
-      "path_on_host": "@CONFIG_DISK@",
-      "is_root_device": false,
-      "is_read_only": false
-    },
-    {
       "drive_id": "meta",
       "path_on_host": "@META_DISK@",
       "is_root_device": false,

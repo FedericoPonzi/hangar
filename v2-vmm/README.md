@@ -14,7 +14,7 @@ Linux + KVM only (Firecracker needs `/dev/kvm`).
 |------|--------|
 | **KVM** | `ls -l /dev/kvm` must exist; add yourself with `sudo usermod -aG kvm $USER` then re-login. On a cloud VM, enable nested virtualization. |
 | **Docker** | Used by `build.sh` to assemble the rootfs. |
-| **Packages** | `sudo apt-get install -y e2fsprogs iproute2 iptables rsync util-linux nfs-kernel-server curl tar` |
+| **Packages** | `sudo apt-get install -y e2fsprogs iproute2 iptables util-linux nfs-kernel-server curl tar` |
 
 > No `/dev/kvm`? Firecracker can't boot — use the
 > [v1 Docker version](../v1-docker/README.md), or enable nested virtualization.
@@ -100,10 +100,10 @@ installed copy is outdated); remove it with `sudo ./install-privileged.sh --unin
 ./run.sh ~/my-project copilot auth login --device
 ```
 
-Credentials and Copilot state (sessions for `/resume`, history, settings) persist in
-`~/dev/copilot_config/`: new and updated files are merged back on every exit (newer
-file wins). Files deleted inside the VM, e.g. by `/logout`, are deleted on the
-host too, unless the host copy changed while the VM ran.
+Credentials and Copilot state (sessions for `/resume`, history, settings) live in
+`~/dev/copilot_config/`, which is live-mounted at `~/.copilot` in the VM over NFS,
+like the project. Changes are saved as they happen, even if the VM is killed,
+and concurrent VMs share it like containers sharing a bind mount.
 
 **Everyday use:**
 
@@ -151,7 +151,6 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 | `TAP_POOL_SIZE` | `8` | Max concurrent VMs (must match `setup-net.sh`). |
 | `QUIET` | `1` | Hide kernel/Firecracker boot spam (`QUIET=0` for verbose). |
 | `CLIPBOARD` | `1` | Set to `0` to stop the VM from copying to the host clipboard. |
-| `CONFIG_READONLY` | off | Set to `1` to skip writing Copilot state back when the config dir was already non-empty (auth/login commands and first login still persist). |
 | `AUTO_TEARDOWN` | off | Tear down networking + NFS when the last VM exits, instead of leaving them up. |
 | `NO_AUTO_SETUP` | unset | Don't auto-run install/build/setup; manage each step yourself. |
 
@@ -213,8 +212,8 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 Expected: all tests pass (the passwordless one is skipped unless
 `sudo ./v2-vmm/install-privileged.sh` is installed and current). One boots a VM, writes a marker through the NFS share,
 checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
-checks that a file written to `~/.copilot` in the guest is merged back into the
-temporary host config and one deleted there is removed, checks that `xclip` in the guest reaches a stand-in
+checks that `~/.copilot` in the guest is an NFS mount of the temporary host config
+(a file written there lands on the host and one deleted there is removed), checks that `xclip` in the guest reaches a stand-in
 host `wl-copy`, checks that tricky guest arguments (newlines, empty
 strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
 exiting 7 and checks the launcher returns 7; one pushes a 33x111 size over the

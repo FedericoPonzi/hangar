@@ -30,7 +30,7 @@ if [ -d "${STAGING_ROOT}" ]; then
     umount "${d}" 2>/dev/null || umount -l "${d}" 2>/dev/null || true
     rmdir "${d}" 2>/dev/null || true
     rmdir "$(dirname "${d}")" 2>/dev/null || true
-  done < <(find "${STAGING_ROOT}" -mindepth 2 -maxdepth 2 -type d -name project 2>/dev/null)
+  done < <(find "${STAGING_ROOT}" -mindepth 2 -maxdepth 2 -type d \( -name project -o -name config \) 2>/dev/null)
   # NOTE: do NOT `rm -rf "${STAGING_ROOT}"` — setup-net.sh keeps ip_forward.prev
   # under the same dir, and teardown-net.sh (which usually runs AFTER us) needs it
   # to restore the host's forwarding setting. Remove only NFS-owned markers below.

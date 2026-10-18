@@ -36,9 +36,9 @@ class RootfsOverlayTests(LauncherFixture):
 
     def test_each_run_gets_a_fresh_sparse_scratch_disk(self):
         config, files = self.boot(SCRATCH_MB="64")
-        # vm-init.sh overlays the root onto /dev/vde, the fifth drive.
-        self.assertEqual(len(config["drives"]), 5)
-        scratch = config["drives"][4]
+        # vm-init.sh overlays the root onto /dev/vdd, the fourth drive.
+        self.assertEqual(len(config["drives"]), 4)
+        scratch = config["drives"][3]
         self.assertEqual(scratch["drive_id"], "scratch")
         self.assertFalse(scratch["is_read_only"])
         name = Path(scratch["path_on_host"]).name
