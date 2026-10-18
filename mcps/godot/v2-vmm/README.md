@@ -4,9 +4,10 @@ Give the Copilot CLI running **inside the Firecracker microVM** full Godot MCP
 access — it can launch the editor, run scenes, check for errors, and manage your
 project through the Godot MCP server, which runs on the **host**.
 
-This is the v2 (Firecracker) variant of the v1 Docker integration. The only real
-difference: the VM reaches the host over the Firecracker bridge gateway IP
-(`172.16.0.1`) instead of `host.docker.internal`.
+This is the v2 (Firecracker) variant of the v1 Docker integration. The VM resolves
+`host.docker.internal` to the Firecracker bridge gateway (`172.16.0.1`), so the
+registered URL is the same as v1's; the difference is that `start-mcp.sh` also opens
+the host firewall on the bridge.
 
 ## Quick Start
 
@@ -44,7 +45,7 @@ HOST                                   FIRECRACKER microVM
 │ godot-mcp                  │        │   ▼                  │
 │   ▲ stdio                  │◄───────│ ~/.copilot/          │
 │ supergateway (:4873)       │  HTTP  │  mcp-config.json →   │
-│   Streamable HTTP, stateful│  over  │  172.16.0.1:4873/mcp │
+│   Streamable HTTP, stateful│  over  │  host.docker.internal│
 └────────────────────────────┘ bridge └──────────────────────┘
 ```
 
@@ -56,7 +57,8 @@ HOST                                   FIRECRACKER microVM
   `godot-mcp` on the host, and opens the host firewall for tcp/4873 on the
   `fcbr0` bridge (auto-removed on exit). It spawns a fresh stdio child per client,
   so multiple VMs can connect at once.
-- The guest connects to the host at the bridge gateway `172.16.0.1:4873`.
+- The guest connects to `host.docker.internal:4873`, which its `/etc/hosts` maps
+  to the bridge gateway `172.16.0.1`.
 
 ## Optional: project instructions
 
@@ -71,7 +73,7 @@ cp mcps/godot/v2-vmm/copilot-instructions.md ~/dev/my-godot-project/.github/copi
 |----------|---------|-------------|
 | `GODOT_PATH` | `godot` on PATH, else `/opt/godot/godot` | Godot executable (or pass as arg). |
 | `MCP_PORT` | `4873` | Streamable HTTP port. |
-| `GATEWAY_IP` | `172.16.0.1` | Host IP the VM uses (the `fcbr0` gateway). |
+| `MCP_HOST` | `host.docker.internal` | Host name `install-mcp.sh` registers (the VM maps it to the `fcbr0` gateway). |
 | `BRIDGE` | `fcbr0` | Bridge the firewall rule is scoped to (must match `setup-net.sh`). |
 | `HOST_COPILOT_DIR` | `~/dev/copilot_config` | Where `install-mcp.sh` writes the config (must match `run.sh`). |
 

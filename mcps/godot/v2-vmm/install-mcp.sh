@@ -8,9 +8,9 @@
 # Usage (from the repository root):
 #   ./mcps/godot/v2-vmm/install-mcp.sh
 #
-# The VM reaches the host over the Firecracker bridge gateway IP (default
-# 172.16.0.1), so the registered URL points there — NOT host.docker.internal
-# (that's the v1/Docker form). Override the IP/port with GATEWAY_IP / MCP_PORT.
+# The VM resolves host.docker.internal to the Firecracker bridge gateway, like a
+# v1 container does to the Docker host, so the registered URL works in both.
+# Override with MCP_HOST / MCP_PORT.
 
 set -euo pipefail
 
@@ -27,9 +27,9 @@ npm install --silent godot-mcp supergateway
 # Where run.sh reads the Copilot config from (it live-mounts this dir at
 # ~/.copilot in the VM). MUST match run.sh's HOST_COPILOT_DIR / CONFIG_DIR.
 HOST_COPILOT_HOME="${HOST_COPILOT_DIR:-${HOME}/dev/copilot_config}"
-GATEWAY_IP="${GATEWAY_IP:-172.16.0.1}"
+MCP_HOST="${MCP_HOST:-host.docker.internal}"
 MCP_PORT="${MCP_PORT:-4873}"
-MCP_URL="http://${GATEWAY_IP}:${MCP_PORT}/mcp"
+MCP_URL="http://${MCP_HOST}:${MCP_PORT}/mcp"
 CONFIG_FILE="${HOST_COPILOT_HOME}/mcp-config.json"
 mkdir -p "${HOST_COPILOT_HOME}"
 

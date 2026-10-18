@@ -2,7 +2,7 @@
   "mcpServers": {
     "godot": {
       "type": "http",
-      "url": "http://172.16.0.1:4873/mcp"
+      "url": "http://host.docker.internal:4873/mcp"
     }
   }
 }

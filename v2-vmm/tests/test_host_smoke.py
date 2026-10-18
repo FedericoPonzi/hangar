@@ -62,6 +62,8 @@ def rootfs_stamp(directory):
         b"".join((Path(directory) / name).read_bytes() for name in ROOTFS_SOURCES)
     ).hexdigest()
 
+CONSOLE_TAIL = "console-tail " + "0123456789" * 20 + " end"
+
 # Guest argv must survive newlines, empty strings, whitespace and shell syntax.
 TRICKY_ARGV = (
     "printf",
@@ -196,8 +198,10 @@ class HostSmokeTests(unittest.TestCase):
                         f"rm \"$HOME/.{harness}/smoke-delete\"; "
                         f"stat -f -c %T \"$HOME/.{harness}\" > config-fstype; "
                         "command -v copilot claude gemini codex | wc -l > agents-out; "
+                        "getent hosts host.docker.internal | cut -d' ' -f1 > host-alias; "
                         "printf 'clip ✓' | xclip -selection clipboard; "
                         "printf '%s\\0' \"$@\" > argv-out; "
+                        f"printf '{CONSOLE_TAIL}\\n'; "
                         f"exit {guest_status}",
                         "sh",
                         *TRICKY_ARGV,
@@ -254,6 +258,8 @@ class HostSmokeTests(unittest.TestCase):
             else:
                 self.assertEqual(process.returncode, guest_status, output)
                 self.assertNotIn("Running Firecracker", stdout_path.read_text())
+                # The last console output must survive the guest reset.
+                self.assertIn(CONSOLE_TAIL, stdout_path.read_text())
                 self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
                 # Writable root = overlay on the scratch disk; the shared image is untouched.
                 self.assertEqual((project / "root-fstype").read_text(), "overlayfs\n")
@@ -268,6 +274,7 @@ class HostSmokeTests(unittest.TestCase):
                 # Live-mounted, not a copy that's merged back on exit.
                 self.assertEqual((project / "config-fstype").read_text(), "nfs\n")
                 self.assertEqual((project / "agents-out").read_text().strip(), "4")
+                self.assertEqual((project / "host-alias").read_text(), "172.16.0.1\n")
                 deadline = time.monotonic() + 10
                 while not (project / "clip-out").exists() and time.monotonic() < deadline:
                     time.sleep(0.1)

@@ -28,6 +28,10 @@ Both versions use Docker for image builds. If needed, an optional
   a bootable `rootfs.ext4`; `vm-init.sh` is its init (PID 1).
 - `install-firecracker.sh` fetches the `firecracker` binary + matching kernel.
 - `setup-net.sh` creates a bridge + tap pool + NAT so VMs reach the internet.
+  Inside the VM, `host.docker.internal` resolves to the host's bridge address
+  (`172.16.0.1`), as in v1, for host services such as MCP servers. The service must
+  listen on that address (or `0.0.0.0`), and the host firewall must accept it on
+  `fcbr0` (see the [Godot MCP example](../mcps/godot/v2-vmm/README.md)).
 - `setup-nfs.sh` starts an NFS server. Each `run.sh` exports **only the project you
   pass, only to that VM's IP**, then unexports on exit — nothing else is shared.
 - `install-privileged.sh` (optional, once) installs `vmm-priv`, a root-owned helper
@@ -213,9 +217,9 @@ Expected: all tests pass (the passwordless one is skipped unless
 `sudo ./v2-vmm/install-privileged.sh` is installed and current). One boots a VM, writes a marker through the NFS share,
 checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
 checks that `~/.copilot` in the guest is an NFS mount of the temporary host config
-(a file written there lands on the host and one deleted there is removed), checks that `xclip` in the guest reaches a stand-in
+(a file written there lands on the host and one deleted there is removed), checks that `host.docker.internal` resolves to `172.16.0.1`, checks that `xclip` in the guest reaches a stand-in
 host `wl-copy`, checks that tricky guest arguments (newlines, empty
-strings, whitespace, shell syntax, unicode) arrive byte-for-byte, and exits 0; another repeats this with the guest command
+strings, whitespace, shell syntax, unicode) arrive byte-for-byte, checks the command's last console line reaches the host intact, and exits 0; another repeats this with the guest command
 exiting 7 and checks the launcher returns 7; one pushes a 33x111 size over the
 VM's vsock and checks the guest tty is resized and the command gets `SIGWINCH`; one
 repeats the first with `HARNESS=codex` (state goes to `~/.codex`, and all four agent

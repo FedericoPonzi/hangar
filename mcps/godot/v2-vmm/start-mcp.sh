@@ -11,7 +11,8 @@
 #   ./mcps/godot/v2-vmm/start-mcp.sh /custom/path/to/godot
 #   GODOT_PATH=/custom/path/to/godot ./mcps/godot/v2-vmm/start-mcp.sh
 #
-# Endpoint: http://<gateway-ip>:4873/mcp  (the VM reaches it at 172.16.0.1:4873)
+# Endpoint: http://<gateway-ip>:4873/mcp  (the VM reaches it as host.docker.internal:4873,
+# i.e. the bridge gateway 172.16.0.1)
 #
 # Unlike the v1 (Docker) version this also opens the host firewall on the
 # Firecracker bridge for the MCP port (best-effort, via sudo), mirroring how

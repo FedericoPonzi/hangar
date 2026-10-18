@@ -36,6 +36,18 @@ log() { echo "[vm-init] $*" >"${CONSOLE}" 2>/dev/null || echo "[vm-init] $*"; }
 QUIET=""
 vlog() { [ -n "${QUIET}" ] && return 0; log "$@"; }
 
+# Reset the guest; Firecracker exits on it and hands the terminal back. Drain the
+# console first: the UART sends ~16 bytes at a time and a reset discards the rest,
+# cutting off the command's last output. `reboot=k` on the kernel cmdline makes
+# this an i8042 reset, which Firecracker treats as exit; a halt would instead leave
+# it running on a dead console where Ctrl-C can't get you out.
+reset_vm() {
+  timeout 5 python3 -c 'import termios; termios.tcdrain(0)' <"${CONSOLE}" >/dev/null 2>&1
+  busybox reboot -f
+  { echo b > /proc/sysrq-trigger; } 2>/dev/null   # sysrq reboot, as a fallback
+  exec sleep infinity
+}
+
 # 0. Writable root overlay -------------------------------------------------
 # The kernel mounted the shared rootfs read-only and devtmpfs on /dev. Writes land
 # on the scratch disk and are discarded with it when the VM exits.
@@ -54,8 +66,7 @@ if [ -z "${VM_INIT_OVERLAY:-}" ]; then
   fi
   log "FATAL: could not overlay the read-only rootfs with the scratch disk (/dev/vdd)"
   printf '1\n' | dd of=/dev/vdc conv=fsync status=none 2>/dev/null
-  busybox reboot -f
-  exec sleep infinity
+  reset_vm
 fi
 unset VM_INIT_OVERLAY
 # The overlay keeps its own references to the layers; hide the old root.
@@ -126,7 +137,8 @@ CONFIG_MNT="/home/appuser/${HARNESS_CONFIG}"
 [ "${#ARGV[@]}" -eq 0 ] && ARGV=("${HARNESS_CMD[@]}")
 
 # Unique hostname so concurrent VMs present distinct NFSv4 client identities.
-hostname "copilot-fc-${INSTANCE_ID}" 2>/dev/null
+GUEST_HOSTNAME="copilot-fc-${INSTANCE_ID}"
+hostname "${GUEST_HOSTNAME}" 2>/dev/null
 
 # Remap the guest user to the HOST user's UID/GID so files created over NFS are
 # owned by you on the host and the guest can read your owner-only files. On the
@@ -150,6 +162,19 @@ chown -R "${HOST_UID}:${HOST_GID}" /home/appuser 2>/dev/null
 WORKDIR="/work/${PROJECT_NAME}"
 
 # 3. Networking -------------------------------------------------------------
+# write_etc_hosts FILE GATEWAY HOSTNAME. host.docker.internal reaches host services,
+# like `--add-host host.docker.internal:host-gateway` in v1, so the same configs
+# (e.g. MCP server URLs) work in both.
+write_etc_hosts() {
+  {
+    printf '127.0.0.1\tlocalhost\n'
+    printf '::1\tlocalhost ip6-localhost ip6-loopback\n'
+    printf '127.0.1.1\t%s\n' "$3"
+    if [[ "$2" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
+      printf '%s\thost.docker.internal\n' "$2"
+    fi
+  } > "$1"
+}
 IFACE=$(ip -o link show 2>/dev/null | awk -F': ' '$2 != "lo" {print $2; exit}')
 IFACE="${IFACE%%@*}"
 if [ -n "${IFACE}" ]; then
@@ -158,6 +183,7 @@ if [ -n "${IFACE}" ]; then
   ip link set lo up 2>/dev/null
   ip route add default via "${GATEWAY_IP}" 2>/dev/null
   printf 'nameserver %s\n' "${COPILOT_DNS}" > /etc/resolv.conf
+  write_etc_hosts /etc/hosts "${GATEWAY_IP}" "${GUEST_HOSTNAME}"
   vlog "network up on ${IFACE} (${GUEST_IP} -> ${GATEWAY_IP}, dns ${COPILOT_DNS})"
 else
   log "WARNING: no network interface found; the VM will be offline"
@@ -286,11 +312,16 @@ python3 /usr/local/lib/copilot-wrapper/winsize.py guest vsock:1024 "${CONSOLE}" 
 # vsock port 1025 (must match run.sh). Copilot only tries xclip with a DISPLAY.
 CLIP_ENV=()
 [ "${CLIPBOARD:-}" = 1 ] && CLIP_ENV=("DISPLAY=:0" "COPILOT_CLIP_VSOCK=2:1025")
+# The agent's session leader drains the console before exiting: when it exits the
+# kernel hangs up ttyS0 and drops output still queued behind the 16-byte UART FIFO.
+# Non-login, so ~/.bash_logout (clear_console) can't wipe the screen on exit.
+# shellcheck disable=SC2016  # the inner bash must expand $@, not this shell
+SESSION_SCRIPT='"$@"; rc=$?; timeout --foreground 5 python3 -c "import signal, termios; signal.signal(signal.SIGTTOU, signal.SIG_IGN); termios.tcdrain(1)" 2>/dev/null; exit "$rc"'
 # shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
 setsid -w -c gosu appuser \
   env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" "${CLIP_ENV[@]}" "${HARNESS_ENV[@]}" \
   bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
-    bash "${RUN_DIR_GUEST}" "${ARGV[@]}"
+    bash "${RUN_DIR_GUEST}" bash -c "${SESSION_SCRIPT}" agent-session "${ARGV[@]}"
 CMD_RC=$?
 # The requested command never ran in rescue mode, so never report success.
 [ -n "${RESCUE}" ] && [ "${CMD_RC}" -eq 0 ] && CMD_RC=1
@@ -307,11 +338,4 @@ umount "${CONFIG_MNT}"        2>/dev/null || umount -l "${CONFIG_MNT}" 2>/dev/nu
 umount /run/vm-meta           2>/dev/null
 sync
 vlog "command exited; shutting the VM down"
-# Trigger a guest RESET (not a halt). With `reboot=k` on the kernel cmdline this
-# performs an i8042 keyboard-controller reset, which Firecracker detects and uses
-# to exit the VMM cleanly — handing your host shell back automatically. A plain
-# poweroff/halt instead leaves Firecracker running on a dead console (the cause of
-# the "System halted" hang where Ctrl-C can't get you out).
-busybox reboot -f
-echo b > /proc/sysrq-trigger 2>/dev/null   # sysrq reboot, as a fallback
-exec sleep infinity
+reset_vm

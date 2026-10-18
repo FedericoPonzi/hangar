@@ -1,8 +1,8 @@
 # Godot MCP integration
 
 Run Godot and its MCP server on the host while Copilot runs in Docker or a
-Firecracker microVM. Both variants use `godot-mcp` through `supergateway`, with a
-different host endpoint and, for v2, bridge-specific firewall handling.
+Firecracker microVM. Both variants use `godot-mcp` through `supergateway` and reach
+it as `host.docker.internal`; v2 adds bridge-specific firewall handling.
 
 Host prerequisites: Node.js >= 18 with npm, an installed Godot executable, and
 the prerequisites for your chosen wrapper.
@@ -10,7 +10,7 @@ the prerequisites for your chosen wrapper.
 | Wrapper | Setup instructions | Default endpoint from the agent |
 |---------|--------------------|---------------------------------|
 | [Docker](../../v1-docker/README.md) | [v1 Docker integration](v1-docker/README.md) | `http://host.docker.internal:4873/mcp` |
-| [Firecracker](../../v2-vmm/README.md) | [v2 VMM integration](v2-vmm/README.md) | `http://172.16.0.1:4873/mcp` |
+| [Firecracker](../../v2-vmm/README.md) | [v2 VMM integration](v2-vmm/README.md) | `http://host.docker.internal:4873/mcp` |
 
 Each variant keeps its own install/start scripts, npm dependencies, and
 configuration example. The networking differences stay explicit rather than
