@@ -1,85 +1,76 @@
 # Copilot Wrapper
 
-Run an AI coding agent CLI (GitHub Copilot by default, or Claude Code, Gemini CLI
-or Codex) in an isolated development environment, with tools and authentication
-kept separate from your host installation. This repository
-contains two implementations and optional host-side MCP integrations.
+Run an AI coding agent CLI — GitHub Copilot by default, or Claude Code, Gemini CLI
+or Codex — sandboxed away from your host. The agent works on the one project you
+give it and gets its own toolchain, with its logins and history kept in a host
+directory (`~/dev/<agent>_config`) that persists across runs. Nothing of the agent
+is installed on your host.
 
-| Implementation | Runtime | Project access | Requirements |
-|----------------|---------|----------------|--------------|
-| [v1 Docker](v1-docker/README.md) | Docker container | Bind mount | Docker Engine |
-| [v2 VMM](v2-vmm/README.md) | Firecracker microVM with a separate guest kernel | NFS live mount | Linux, accessible KVM, Docker for builds, NFS server (`doctor.sh --fix` sets up the rest) |
+Pick the agent with `HARNESS` (`copilot`, `claude`, `gemini`, `codex`), e.g.
+`HARNESS=claude ./v2-vmm/run.sh ~/my-project`.
 
-V1 is the simpler starting point. V2 gives each run its own guest kernel and
-network stack, at the cost of KVM and a one-time host setup. Both keep the
-agent's state in a live-mounted host directory and return the agent's exit status.
-Both implementations give the agent writable access to the project you pass;
-neither is a backup or a disposable copy of your working tree.
+There are two ways to run it. The following is the same for both wrappers.
 
-## Quick start
+- **Usage:** `run.sh [PROJECT] [COMMAND...]`. No path means the current directory;
+  anything after the path replaces the default `copilot --banner`, passed through
+  exactly (e.g. `run.sh ~/my-project bash`). Log in the first time, e.g.
+  `run.sh ~/my-project copilot auth login --device`; for the other agents log in
+  inside them.
+- **Your project** is at `/work/<project-name>` inside the sandbox, and files you
+  create keep your user's ownership.
+- **Agent config:** logins, settings and history live in `~/dev/<agent>_config/` on
+  the host (e.g. `~/dev/copilot_config`, shown as `~/.copilot` in the sandbox).
+  Change it with `AGENT_CONFIG_DIR`.
+- **Extra packages:** the agent can `sudo apt-get install` them, but they're gone
+  when the sandbox exits. Put permanent ones in the `Dockerfile` and rebuild.
+- **Clipboard:** copying in the agent lands on your host clipboard through a
+  one-way bridge (the sandbox can't read it). It needs `wl-clipboard` (Wayland) or
+  `xclip`/`xsel` (X11) on the host; without it, copying is off.
+- **Versions:** `COPILOT_VERSION` (default `latest`) picks the Copilot CLI built
+  into the image, or run `build.sh 1.2.3`.
+- **Aliases:** e.g. `alias copilot-wrapper='/abs/path/to/copilot-wrapper/v1-docker/run.sh'`.
 
-Run these commands from the repository root, replacing `~/my-project` with your
-project directory.
-
-### Docker
+## v1-docker: in a Docker container
 
 ```bash
 ./v1-docker/build.sh
-./v1-docker/run.sh ~/my-project copilot auth login --device
 ./v1-docker/run.sh ~/my-project
 ```
 
-See the [Docker README](v1-docker/README.md) for configuration, clipboard support,
-and troubleshooting.
+- **Pros:** needs only Docker; nothing else to set up; starts instantly.
+- **Cons:** weaker isolation — the container shares your host kernel, so a kernel
+  or Docker escape reaches the host; no per-run network isolation.
 
-### Firecracker microVM
+See the [v1-docker README](v1-docker/README.md).
 
-See the [v2 requirements and setup](v2-vmm/README.md). `doctor.sh` checks the
-host (KVM, tools, Firecracker, rootfs, helper, network, NFS); with `--fix` it also
-sets up the missing parts, including the passwordless helper, so later runs never
-prompt for `sudo`:
+## v2-vmm: in a Firecracker microVM
 
 ```bash
-./v2-vmm/doctor.sh --fix              # checks the host and sets everything up
-./v2-vmm/run.sh ~/my-project copilot auth login --device
+./v2-vmm/doctor.sh --fix
 ./v2-vmm/run.sh ~/my-project
 ```
 
-The optional [Ubuntu Docker installer](common/README.md) can install Docker for
-either implementation. It is a host administration script, not part of normal
-wrapper startup.
+- **Pros:** much stronger isolation — each run is its own VM with its own kernel and
+  network, and only your project and the agent config are shared (over NFS, to that
+  VM only); boots in about two seconds; no password prompts once set up.
+- **Cons:** Linux with KVM only; one-time host setup (Docker to build the image, an
+  NFS server, networking); while a VM runs, new Copilot sessions in it only reach
+  the shared history (`/resume`) when it exits.
 
-## Repository layout
+See the [v2-vmm README](v2-vmm/README.md).
 
-| Directory | Purpose |
-|-----------|---------|
-| [`v1-docker/`](v1-docker/README.md) | Docker image and launcher |
-| [`v2-vmm/`](v2-vmm/README.md) | Firecracker image, launcher, and host network/NFS helpers |
-| [`mcps/`](mcps/README.md) | Optional MCP integrations, currently Godot with runtime-specific setup |
-| [`common/`](common/README.md) | Shared clipboard bridge, agent definitions and host setup utilities |
+Don't run v1 and v2 on the same agent config at the same time. v1 writes
+Copilot's SQLite history database in place, while v2 merges its VMs' private
+copies into it on exit. SQLite can't coordinate those two writers across
+Docker and a VM, and the database can get corrupted. Running them one after
+the other is fine.
 
-Copilot is the default agent. Both versions can also run Claude Code, Gemini CLI
-or Codex: set `HARNESS`, e.g. `HARNESS=claude ./v2-vmm/run.sh ~/project`.
+## MCP servers
 
-## Migrating existing commands
+The agent can use MCP servers that run on your host. Only Godot is available so far.
+Each MCP has one folder per wrapper, `mcps/<name>/v1-docker/` or
+`mcps/<name>/v2-vmm/`; follow the one matching the wrapper you use, since the
+networking differs (e.g. [Godot](mcps/godot/README.md)). They currently register
+with Copilot only. See [mcps](mcps/README.md).
 
-The old paths have moved; there are no compatibility shims:
-
-| Previous path | New path |
-|---------------|----------|
-| Root `build.sh`, `run.sh`, and Docker helpers | `v1-docker/` |
-| `copilot-wrapper-v2/` | `v2-vmm/` |
-| `godot/` | `mcps/godot/v1-docker/` |
-| `copilot-wrapper-v2/godot/` | `mcps/godot/v2-vmm/` |
-| `docker.sh` | `common/install-docker-ubuntu.sh` |
-
-Update aliases and automation to use the new paths, for example:
-
-```bash
-alias copilot-wrapper='/absolute/path/to/copilot-wrapper/v1-docker/run.sh'
-alias copilot-vm='/absolute/path/to/copilot-wrapper/v2-vmm/run.sh'
-```
-
-Image tags, environment variable names, and the default host config directory
-(`~/dev/copilot_config`) are unchanged. V2's existing host runtime identifiers
-(such as `/run/copilot-wrapper-v2`) are also unchanged.
+There is also an [Ubuntu Docker installer](common/README.md).
