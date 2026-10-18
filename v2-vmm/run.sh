@@ -24,7 +24,8 @@
 # project access safe (it's a real shared filesystem).
 #
 # run.sh uses `sudo` for the per-project NFS export/unexport (it prompts once, up
-# front). The setup scripts also use sudo.
+# front) and for the per-boot setup scripts — or, after a one-time
+# `sudo ./install-privileged.sh`, a passwordless root-owned helper instead.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -145,6 +146,31 @@ case "${SCRATCH_MB}" in
 esac
 [ "${SCRATCH_MB}" -gt 0 ] || die "SCRATCH_MB must be a positive number of MiB."
 
+# Root-only steps (per-boot setup, per-run NFS export) go through the root-owned
+# helper from install-privileged.sh when it's installed, current and allowed by
+# sudoers: no password prompt. Otherwise fall back to plain sudo.
+PRIV_DIR=${VMM_PRIV_DIR:-/usr/local/libexec/copilot-wrapper-v2}
+PRIV_HELPER="${PRIV_DIR}/vmm-priv"
+# MUST match install-privileged.sh's VERSION.
+priv_stamp() { ( cd "${SCRIPT_DIR}" && cat vmm-priv setup-net.sh setup-nfs.sh teardown-net.sh teardown-nfs.sh 2>/dev/null ) | sha256sum | cut -d' ' -f1; }
+PRIV=""
+if [ -x "${PRIV_HELPER}" ] && [ "$(cat "${PRIV_DIR}/VERSION" 2>/dev/null)" = "$(priv_stamp)" ] \
+    && sudo -n -l "${PRIV_HELPER}" >/dev/null 2>&1; then
+  PRIV=1
+fi
+priv_hint() {
+  if [ -e "${PRIV_HELPER}" ]; then
+    echo "run.sh: the passwordless helper is outdated or not allowed for you; re-run: sudo ./install-privileged.sh" >&2
+  else
+    echo "run.sh: tip: run 'sudo ./install-privileged.sh' once to never be asked for sudo here again." >&2
+  fi
+}
+# Without it, the same steps run from the repo copy of vmm-priv under plain sudo.
+if [ -n "${PRIV}" ]; then HELPER=${PRIV_HELPER}; else HELPER="${SCRIPT_DIR}/vmm-priv"; fi
+run_setup() {
+  if [ -n "${PRIV}" ]; then sudo -n "${HELPER}" "$1"; else sudo "${HELPER}" "$1"; fi
+}
+
 # --- Single-command setup: auto-provision anything that's missing ----------
 # Goal: `./run.sh .` Just Works from a fresh checkout. Each step below is skipped
 # when its output already exists, so steady-state runs are instant. To update a
@@ -178,9 +204,9 @@ ensure_prereqs() {
   if ! ip link show "${TAP_PREFIX}0" >/dev/null 2>&1; then
     say "==> Host network not set up — running setup-net.sh (sudo)"
     if [ -n "${QUIET}" ]; then
-      sudo "${SCRIPT_DIR}/setup-net.sh" >/dev/null || die "setup-net.sh failed (re-run without QUIET to see details)."
+      run_setup setup-net >/dev/null || die "setup-net.sh failed (re-run without QUIET to see details)."
     else
-      sudo "${SCRIPT_DIR}/setup-net.sh" || die "setup-net.sh failed."
+      run_setup setup-net || die "setup-net.sh failed."
     fi
   fi
   # 4. NFS server (per host boot). Must come AFTER networking (its firewall rule
@@ -188,9 +214,9 @@ ensure_prereqs() {
   if [ ! -f "${NFS_READY_MARKER}" ]; then
     say "==> NFS server not ready — running setup-nfs.sh (sudo)"
     if [ -n "${QUIET}" ]; then
-      sudo "${SCRIPT_DIR}/setup-nfs.sh" >/dev/null || die "setup-nfs.sh failed (re-run without QUIET to see details)."
+      run_setup setup-nfs >/dev/null || die "setup-nfs.sh failed (re-run without QUIET to see details)."
     else
-      sudo "${SCRIPT_DIR}/setup-nfs.sh" || die "setup-nfs.sh failed."
+      run_setup setup-nfs || die "setup-nfs.sh failed."
     fi
   fi
 }
@@ -272,39 +298,27 @@ GUEST_MAC=$(printf 'AA:FC:00:00:00:%02x' "$(( TAP_INDEX + 1 ))")
 ip link show "${TAP_DEV}" >/dev/null 2>&1 || die "tap '${TAP_DEV}' missing. Run: sudo ./setup-net.sh"
 
 # --- Export ONLY this project, ONLY to this VM, over NFS --------------------
-# Slot -> IP and slot -> staging path are both deterministic, so cleanup is
-# slot-keyed: claiming a slot first clears any export a crashed run left behind.
-# The project is bind-mounted under a root-owned staging dir (so the guest never
-# learns your real host path) and exported to just this VM's IP with a unique
-# fsid (one export per slot => no fsid collisions).
-STAGING="${STAGING_ROOT}/${TAP_INDEX}/project"
-NFS_FSID=$(( 100 + TAP_INDEX ))
-# all_squash maps EVERY guest UID/GID (not just root) to the host user, so a
-# compromised or misbehaving in-VM process can only ever touch the share as you —
-# matching the "the VM acts solely as the host user" trust model. (root_squash
-# would still trust non-root guest UIDs, which the guest fully controls.)
-NFS_EXPORT_OPTS="rw,sync,no_subtree_check,sec=sys,all_squash,anonuid=${HOST_UID},anongid=${HOST_GID},fsid=${NFS_FSID}"
-NFS_LOCK="${RUN_BASE}/nfs-export.lock"
+# vmm-priv bind-mounts the project under a root-owned, slot-keyed staging dir (so
+# the guest never learns your real host path) and exports it to just this VM's IP,
+# squashing every guest user to you. Claiming a slot first clears any export a
+# crashed run left behind.
 
-# Prime sudo once (prompts up front, before the VM takes over the console), then
-# keep the credential fresh so the exit-time unexport never blocks on a password.
-# The keepalive watches THIS process and self-terminates if run.sh is killed
-# (e.g. SIGKILL skips the trap), so the passwordless-sudo window can't outlive the
-# run by more than one refresh interval.
-say "==> Authorizing the per-project NFS export (sudo)"
-sudo -v || die "sudo authorization failed; cannot export your project over NFS."
-MAIN_PID=$$
-( while kill -0 "${MAIN_PID}" 2>/dev/null; do sleep 50; sudo -n -v 2>/dev/null || exit 0; done ) &
-SUDO_KEEPALIVE_PID=$!
+# Without the installed helper: prime sudo once (prompts up front, before the VM
+# takes over the console), then keep the credential fresh so the exit-time
+# unexport never blocks on a password. The keepalive watches THIS process and
+# self-terminates if run.sh is killed (e.g. SIGKILL skips the trap), so the
+# passwordless-sudo window can't outlive the run by more than one refresh interval.
+if [ -z "${PRIV}" ]; then
+  say "==> Authorizing the per-project NFS export (sudo)"
+  priv_hint
+  sudo -v || die "sudo authorization failed; cannot export your project over NFS."
+  MAIN_PID=$$
+  ( while kill -0 "${MAIN_PID}" 2>/dev/null; do sleep 50; sudo -n -v 2>/dev/null || exit 0; done ) &
+  SUDO_KEEPALIVE_PID=$!
+fi
 
 nfs_unexport() {
-  (
-    exec 9>"${NFS_LOCK}"; flock 9
-    sudo -n exportfs -u "${GUEST_IP}:${STAGING}" 2>/dev/null || true
-    sudo -n umount "${STAGING}" 2>/dev/null || sudo -n umount -l "${STAGING}" 2>/dev/null || true
-    sudo -n rmdir "${STAGING}" 2>/dev/null || true
-    sudo -n rmdir "$(dirname "${STAGING}")" 2>/dev/null || true
-  )
+  sudo -n "${HELPER}" unexport "${TAP_INDEX}" >/dev/null 2>&1 || true
 }
 
 # When the LAST microVM exits, OPTIONALLY tear the shared per-host-boot
@@ -341,23 +355,13 @@ infra_teardown_if_idle() {
     done
     if [ "${busy}" -eq 0 ]; then
       say "==> Last microVM exited — tearing down NFS + network (AUTO_TEARDOWN=1)"
-      sudo -n "${SCRIPT_DIR}/teardown-nfs.sh" >/dev/null 2>&1 || true
-      sudo -n "${SCRIPT_DIR}/teardown-net.sh" >/dev/null 2>&1 || true
+      sudo -n "${HELPER}" teardown >/dev/null 2>&1 || true
     fi
   )
 }
-(
-  exec 9>"${NFS_LOCK}"; flock 9 || exit 1
-  # Clear any stale export/bind left on this slot by a previous crashed run
-  # (best-effort; failures here are fine — there may be nothing to clear).
-  sudo -n exportfs -u "${GUEST_IP}:${STAGING}" 2>/dev/null || true
-  sudo -n umount "${STAGING}" 2>/dev/null || true
-  # The real work: every step must succeed, so &&-chain it (note: `set -e` does
-  # NOT apply inside a subshell on the left of `||`, hence the explicit chain).
-  sudo -n mkdir -p "${STAGING}" \
-    && sudo -n mount --bind "${WORK_REAL}" "${STAGING}" \
-    && sudo -n exportfs -o "${NFS_EXPORT_OPTS}" "${GUEST_IP}:${STAGING}"
-) || { kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null; nfs_unexport; die "failed to export project over NFS (is the NFS server running? try: sudo ./setup-nfs.sh)"; }
+STAGING=$(sudo -n "${HELPER}" export "${TAP_INDEX}" "${WORK_REAL}") && [ -n "${STAGING}" ] \
+  || { [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null || true; nfs_unexport
+       die "failed to export project over NFS (is the NFS server running? try: sudo ./setup-nfs.sh)"; }
 
 # Apply deletions made inside the VM: a path the VM was given (CONFIG_MANIFEST) but
 # no longer has is removed from the host — but only if the host copy is unchanged
@@ -395,7 +399,7 @@ cleanup() {
   [ -n "${FC_PID_FILE:-}" ] && rm -f "${FC_PID_FILE}"
   [ -n "${STARTING_MARKER:-}" ] && rm -f "${STARTING_MARKER}"
   infra_teardown_if_idle
-  [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null
+  [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null || true
   if [ -n "${WINSIZE_PID:-}" ]; then
     kill "${WINSIZE_PID}" 2>/dev/null || true
     wait "${WINSIZE_PID}" 2>/dev/null || true

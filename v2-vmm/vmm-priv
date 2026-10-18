@@ -1,0 +1,123 @@
+#!/bin/bash
+# vmm-priv — the ONLY privileged operations run.sh needs, for a NOPASSWD sudoers
+# rule. Installed root-owned by install-privileged.sh; never grant sudo on the
+# repo copy (it's writable by you, so that would be a root shell).
+#
+#   vmm-priv export SLOT PROJECT   # bind PROJECT at the slot's staging dir, export it
+#                                  # to the slot's guest IP only; prints the path
+#   vmm-priv unexport SLOT
+#   vmm-priv setup-net | setup-nfs | teardown
+#
+# Everything is derived from SLOT and the sudo caller (SUDO_UID/SUDO_GID, which sudo
+# sets and the caller can't override); nothing else is taken from the caller.
+set -euo pipefail
+
+# MUST match run.sh / setup-net.sh / setup-nfs.sh.
+STAGING_ROOT=/run/copilot-wrapper-v2
+TAP_PREFIX=fc-tap
+# EUID is a bash builtin: decide before running anything found via the caller's PATH.
+if [ "${EUID}" -eq 0 ]; then
+  ROOT=1
+  PATH=/usr/sbin:/usr/bin:/sbin:/bin
+else
+  # Unprivileged (tests): nothing to protect, allow redirecting state.
+  ROOT=""
+  STAGING_ROOT=${VMM_PRIV_STAGING_ROOT:-${STAGING_ROOT}}
+fi
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+die() { echo "vmm-priv: $*" >&2; exit 2; }
+
+# Run as the sudo caller, so path lookups and access checks use their permissions.
+as_caller() {
+  if [ -n "${ROOT}" ]; then
+    setpriv --reuid="${SUDO_UID}" --regid="${SUDO_GID}" --init-groups -- "$@"
+  else
+    "$@"
+  fi
+}
+
+# The setup/teardown scripts honour env overrides; give them a clean environment.
+run_script() {
+  if [ -n "${ROOT}" ]; then
+    env -i PATH="${PATH}" SUDO_USER="${SUDO_USER:-}" "${HERE}/$1"
+  else
+    "${HERE}/$1"
+  fi
+}
+
+slot_arg() {
+  [[ "${1}" =~ ^[0-9]{1,3}$ ]] && [ "$(( 10#$1 ))" -le 200 ] || die "invalid slot '${1}'"
+  SLOT=$(( 10#$1 ))
+  GUEST_IP="172.16.0.$(( 10 + SLOT ))"
+  STAGING="${STAGING_ROOT}/${SLOT}/project"
+}
+
+do_unexport() {
+  exportfs -u "${GUEST_IP}:${STAGING}" >/dev/null 2>&1 || true
+  umount "${STAGING}" 2>/dev/null || umount -l "${STAGING}" 2>/dev/null || true
+  rmdir "${STAGING}" 2>/dev/null || true
+  rmdir "$(dirname "${STAGING}")" 2>/dev/null || true
+}
+
+with_lock() {
+  mkdir -p "${STAGING_ROOT}"
+  # Private: anyone who can open it could flock it and stall every export.
+  ( umask 077 && : >> "${STAGING_ROOT}/.vmm-priv.lock" )
+  chmod 0600 "${STAGING_ROOT}/.vmm-priv.lock"
+  exec 9>>"${STAGING_ROOT}/.vmm-priv.lock"
+  flock 9
+}
+
+cmd=${1:-}
+[ "$#" -gt 0 ] && shift
+case "${cmd}" in
+  export)
+    [ "$#" -eq 2 ] || die "usage: export SLOT PROJECT"
+    slot_arg "$1"
+    [[ "${SUDO_UID:-}" =~ ^[1-9][0-9]*$ ]] || die "must be run via sudo by a non-root user"
+    [[ "${SUDO_GID:-}" =~ ^[0-9]+$ ]] || die "missing SUDO_GID"
+    case "$2" in /*) ;; *) die "project must be an absolute path" ;; esac
+    PROJECT=$(as_caller realpath -e -- "$2" 2>/dev/null) || die "project '$2' does not exist or you cannot reach it"
+    [ "${PROJECT}" != / ] || die "refusing to export /"
+    case "${PROJECT}/" in "${STAGING_ROOT}/"*) die "refusing to export the staging area" ;; esac
+    # Pin the directory ("/." refuses anything but a directory without opening it),
+    # then require that the caller, right now, sees that same directory at PROJECT
+    # and can read it. Binding the pinned fd means a path swapped afterwards (e.g.
+    # for a symlink into a directory the caller can't enter) can't change what's
+    # exported.
+    exec 3<"${PROJECT}/." 2>/dev/null || die "project '${PROJECT}' is not a directory"
+    pinned=$(stat -L -c '%d:%i' /proc/self/fd/3)
+    seen=$(as_caller sh -c 'test -r "$1/." && test -x "$1/." && stat -c "%d:%i" -- "$1/."' _ "${PROJECT}" 3<&- 2>/dev/null) \
+      || die "you cannot read '${PROJECT}'"
+    [ "${seen}" = "${pinned}" ] || die "project '${PROJECT}' changed while exporting it"
+    ip link show "${TAP_PREFIX}${SLOT}" >/dev/null 2>&1 || die "tap ${TAP_PREFIX}${SLOT} does not exist"
+    opts="rw,sync,no_subtree_check,sec=sys,all_squash,anonuid=${SUDO_UID},anongid=${SUDO_GID},fsid=$(( 100 + SLOT ))"
+    with_lock
+    do_unexport
+    # The slot dir is private so the bind is never browsable on the host.
+    if ! { mkdir -p -m 0700 "$(dirname "${STAGING}")" && mkdir -p "${STAGING}" \
+        && mount --no-canonicalize --bind /proc/self/fd/3 "${STAGING}" \
+        && exportfs -o "${opts}" "${GUEST_IP}:${STAGING}" 3<&-; } >&2; then
+      do_unexport
+      die "failed to export '${PROJECT}'"
+    fi
+    printf '%s\n' "${STAGING}"
+    ;;
+  unexport)
+    [ "$#" -eq 1 ] || die "usage: unexport SLOT"
+    slot_arg "$1"
+    with_lock
+    do_unexport
+    ;;
+  setup-net|setup-nfs)
+    [ "$#" -eq 0 ] || die "usage: ${cmd}"
+    run_script "${cmd}.sh"
+    ;;
+  teardown)
+    [ "$#" -eq 0 ] || die "usage: teardown"
+    run_script teardown-nfs.sh
+    run_script teardown-net.sh
+    ;;
+  *) die "usage: vmm-priv export SLOT PROJECT | unexport SLOT | setup-net | setup-nfs | teardown" ;;
+esac

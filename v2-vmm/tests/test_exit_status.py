@@ -45,6 +45,7 @@ class LauncherFixture(unittest.TestCase):
             "firecracker.config.template.json",
             "stop.sh",
             "../common/clipboard/clip-bridge.py",
+            *test_host_smoke.PRIV_SOURCES,
         ))
         stamp = test_host_smoke.rootfs_stamp(self.vm)
         self.expected_stamp = stamp
@@ -58,12 +59,14 @@ class LauncherFixture(unittest.TestCase):
 printf '%s\\n' "$*" >> "$TEST_CALLS"
 [ "${1:-}" != "-n" ] || shift
 case "${1:-}" in
-  -v|exportfs|mount|umount) exit 0 ;;
-  mkdir|rmdir) exec "$@" ;;
+  -v) exit 0 ;;
+  */vmm-priv) SUDO_UID=$(id -u) SUDO_GID=$(id -g) SUDO_USER=$(id -un) exec "$@" ;;
   *) echo "Unexpected sudo command: $*" >&2; exit 99 ;;
 esac
 """,
         )
+        for tool in ("exportfs", "mount", "umount"):
+            self.write_command(self.bin / tool, f'printf "{tool} %s\\n" "$*" >> "$TEST_CALLS"\n')
         self.write_command(self.bin / "ip", "exit 0\n")
         # Config write-back: rdump yields TEST_GUEST_CONFIG; rsync merges by copying.
         self.write_command(
@@ -200,6 +203,8 @@ exit "$TEST_FC_STATUS"
             "CONFIG_READONLY": "1",
             "HOST_COPILOT_DIR": str(self.config),
             "STAGING_ROOT": str(self.staging),
+            "VMM_PRIV_DIR": str(self.root / "no-priv-helper"),
+            "VMM_PRIV_STAGING_ROOT": str(self.staging),
             "TAP_POOL_SIZE": "1",
             "TERM": "dumb",
             "TEST_CALLS": str(self.calls),
@@ -256,7 +261,7 @@ exit "$TEST_FC_STATUS"
         self.assertEqual(list(run.glob("fc-*.pid")), [])
         self.assertEqual(list(run.glob("starting.*")), [])
         calls = self.calls.read_text().splitlines()
-        unexports = [line for line in calls if line.startswith("-n exportfs -u ")]
+        unexports = [line for line in calls if line.startswith("exportfs -u ")]
         self.assertEqual(len(unexports), 2, calls)
         self.assertFalse((self.staging / "0").exists())
 

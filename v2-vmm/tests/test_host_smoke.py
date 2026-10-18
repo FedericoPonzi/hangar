@@ -46,6 +46,17 @@ RESIZE_SCRIPT = (
 )
 
 
+# Files the installed passwordless helper must match (see install-privileged.sh).
+PRIV_SOURCES = ("vmm-priv", "setup-net.sh", "setup-nfs.sh", "teardown-net.sh", "teardown-nfs.sh")
+PRIV_DIR = Path("/usr/local/libexec/copilot-wrapper-v2")
+
+
+def priv_stamp(directory):
+    return hashlib.sha256(
+        b"".join((Path(directory) / name).read_bytes() for name in PRIV_SOURCES)
+    ).hexdigest()
+
+
 def rootfs_stamp(directory):
     return hashlib.sha256(
         b"".join((Path(directory) / name).read_bytes() for name in ROOTFS_SOURCES)
@@ -117,7 +128,7 @@ class HostSmokeTests(unittest.TestCase):
                 self.fail("the guest never saw the resize sent over vsock")
             time.sleep(0.2)
 
-    def run_smoke(self, vcpus, guest_status=0, resize=False, harness="copilot"):
+    def run_smoke(self, vcpus, guest_status=0, resize=False, harness="copilot", no_tty=False):
         root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
         vm = root / "vm"
         vm.mkdir()
@@ -138,6 +149,7 @@ class HostSmokeTests(unittest.TestCase):
             *ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "../common/clipboard/clip-bridge.py",
+            *PRIV_SOURCES,
         ))
         for name in ("rootfs.ext4", "rootfs.ext4.buildinfo", "vmlinux", "firecracker"):
             (vm / name).symlink_to(VMM_DIR / name)
@@ -193,8 +205,9 @@ class HostSmokeTests(unittest.TestCase):
                     stdin=subprocess.DEVNULL,
                     stdout=stdout,
                     stderr=stderr,
-                    # Keep the controlling tty for sudo's cached authorization.
-                    preexec_fn=os.setpgrp,
+                    # Keep the controlling tty for sudo's cached authorization,
+                    # unless proving that no password prompt can happen.
+                    preexec_fn=os.setsid if no_tty else os.setpgrp,
                 ) as process:
                     try:
                         try:
@@ -261,6 +274,8 @@ class HostSmokeTests(unittest.TestCase):
                 if resize:
                     self.assertEqual((project / "resize-out").read_text(), "33 111\n")
                     self.assertEqual((project / "winch-out").read_text(), "winch\n")
+            if no_tty:
+                self.assertNotIn("install-privileged", output)
             for pattern in ("run.*", "fc-*.pid", "starting.*"):
                 self.assertEqual(list((vm / "run").glob(pattern)), [], output)
             passed = True
@@ -282,6 +297,20 @@ class HostSmokeTests(unittest.TestCase):
 
     def test_other_harness_gets_its_config_dir(self):
         self.run_smoke(vcpus=2, harness="codex")
+
+    def test_installed_helper_needs_no_password(self):
+        version = PRIV_DIR / "VERSION"
+        allowed = subprocess.run(
+            ["sudo", "-n", "-l", str(PRIV_DIR / "vmm-priv")],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=10,
+        ).returncode == 0
+        if not (allowed and version.is_file()
+                and version.read_text().strip() == priv_stamp(VMM_DIR)):
+            self.skipTest("passwordless helper not installed/current: sudo ./v2-vmm/install-privileged.sh")
+        # Forget cached credentials: any password prompt now fails (no tty).
+        subprocess.run(["sudo", "-k"], check=True, timeout=10)
+        self.run_smoke(vcpus=2, no_tty=True)
 
     def test_invalid_vmm_configuration(self):
         self.run_smoke(vcpus=0)

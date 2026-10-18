@@ -34,9 +34,11 @@ and troubleshooting.
 ### Firecracker microVM
 
 First check the [v2 requirements and setup](v2-vmm/README.md). The launcher
-auto-provisions missing components and prompts for `sudo` for host setup:
+auto-provisions missing components and prompts for `sudo` for host setup, unless
+you install the passwordless helper once:
 
 ```bash
+sudo ./v2-vmm/install-privileged.sh   # optional: no sudo prompt on each run
 ./v2-vmm/run.sh ~/my-project copilot auth login --device
 ./v2-vmm/run.sh ~/my-project
 ```

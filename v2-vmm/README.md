@@ -30,6 +30,8 @@ Both versions use Docker for image builds. If needed, an optional
 - `setup-net.sh` creates a bridge + tap pool + NAT so VMs reach the internet.
 - `setup-nfs.sh` starts an NFS server. Each `run.sh` exports **only the project you
   pass, only to that VM's IP**, then unexports on exit — nothing else is shared.
+- `install-privileged.sh` (optional, once) installs `vmm-priv`, a root-owned helper
+  for those root-only steps, so `run.sh` never prompts for a password.
 - `run.sh` boots one microVM per run, runs Copilot on the console, and reboots the
   guest on exit (which makes Firecracker exit and hands your terminal back).
 - `winsize.py` keeps the guest console in sync when you resize your terminal:
@@ -75,6 +77,22 @@ On first use `run.sh` auto-provisions whatever is missing — fetches Firecracke
 kernel, builds the rootfs, sets up networking and NFS (prompts for `sudo`) — then
 boots. Later runs skip all of that and boot immediately. Networking + NFS are left
 up between runs (they clear on reboot).
+
+**No sudo prompts (recommended, once):**
+
+```bash
+sudo ./install-privileged.sh
+```
+
+Each run needs root for a few steps: exporting your project over NFS, and after a
+reboot the network/NFS setup. This copies a small helper (`vmm-priv`) and the
+setup/teardown scripts to the root-owned `/usr/local/libexec/copilot-wrapper-v2/`,
+and adds `/etc/sudoers.d/copilot-wrapper-v2` letting **you** run only that helper
+without a password. The helper derives everything from the VM slot and your own
+uid, and only exports a directory you can read, to that slot's VM. Without it,
+`run.sh` asks for your password (`sudo -v`) on each launch. Re-run it after
+updating the repo (`run.sh` falls back to `sudo -v` and says so while the
+installed copy is outdated); remove it with `sudo ./install-privileged.sh --uninstall`.
 
 **First-time auth** (device flow, inside the VM):
 
@@ -192,7 +210,8 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
   python3 -m unittest discover -s v2-vmm/tests -p 'test_host_smoke.py' -v
 ```
 
-Expected: all five tests pass. One boots a VM, writes a marker through the NFS share,
+Expected: all tests pass (the passwordless one is skipped unless
+`sudo ./v2-vmm/install-privileged.sh` is installed and current). One boots a VM, writes a marker through the NFS share,
 checks the root is a writable overlay and the shared `rootfs.ext4` is left untouched,
 checks that a file written to `~/.copilot` in the guest is merged back into the
 temporary host config and one deleted there is removed, checks that `xclip` in the guest reaches a stand-in
@@ -203,13 +222,14 @@ VM's vsock and checks the guest tty is resized and the command gets `SIGWINCH`; 
 repeats the first with `HARNESS=codex` (state goes to `~/.codex`, and all four agent
 CLIs are installed); the last uses an invalid zero-vCPU
 configuration and checks that the launcher reports VMM failure and returns
-nonzero. If `vm-init.sh`, `Dockerfile`, `winsize.py`, `common/clipboard/clip-shim` or `common/harness.sh` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
+nonzero. With the helper installed, one more forgets cached sudo credentials
+(`sudo -k`) and boots without a terminal, so any password prompt would fail it. If `vm-init.sh`, `Dockerfile`, `winsize.py`, `common/clipboard/clip-shim` or `common/harness.sh` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
 (no arguments). After a host reboot, rerun
 `sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
 
 Each test uses a temporary project/config and an isolated launcher directory,
-shares the real slot locks, and still performs normal per-run sudo NFS
-export/unexport. Real credentials and working projects are not used; shared
+shares the real slot locks, and still performs normal per-run NFS
+export/unexport (through the helper when installed, otherwise sudo). Real credentials and working projects are not used; shared
 networking/NFS remains up.
 
 Each launch has a bounded wait. On timeout the test attempts to stop only its
