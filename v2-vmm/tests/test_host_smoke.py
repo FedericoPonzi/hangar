@@ -130,7 +130,8 @@ class HostSmokeTests(unittest.TestCase):
                 self.fail("the guest never saw the resize sent over vsock")
             time.sleep(0.2)
 
-    def run_smoke(self, vcpus, guest_status=0, resize=False, harness="copilot", no_tty=False):
+    def run_smoke(self, vcpus, guest_status=0, resize=False, harness="copilot", no_tty=False,
+                  timing=False):
         root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
         vm = root / "vm"
         vm.mkdir()
@@ -178,6 +179,8 @@ class HostSmokeTests(unittest.TestCase):
             VCPUS=str(vcpus),
             QUIET="1",
         )
+        if timing:
+            env["VMM_TIMING"] = "1"
         rootfs_before = (VMM_DIR / "rootfs.ext4").stat()
         stdout_path = root / "stdout.log"
         stderr_path = root / "stderr.log"
@@ -285,6 +288,14 @@ class HostSmokeTests(unittest.TestCase):
                 if resize:
                     self.assertEqual((project / "resize-out").read_text(), "33 111\n")
                     self.assertEqual((project / "winch-out").read_text(), "winch\n")
+            if timing:
+                report = [l for l in stderr_path.read_text().splitlines() if l.startswith("[timing]")]
+                phases = [l.split()[-1] for l in report]
+                for phase in ("start", "exported", "firecracker", "init", "meta", "user", "network",
+                              "nfs-project", "nfs-config", "agent-start", "agent-exit", "exited",
+                              "cleaned-up"):
+                    self.assertIn(phase, phases, output)
+                print("\n" + "\n".join(report))
             if no_tty:
                 self.assertNotIn("install-privileged", output)
             for pattern in ("run.*", "fc-*.pid", "starting.*"):
@@ -299,6 +310,9 @@ class HostSmokeTests(unittest.TestCase):
 
     def test_successful_boot_and_shutdown(self):
         self.run_smoke(vcpus=2)
+
+    def test_launch_timing_is_reported(self):
+        self.run_smoke(vcpus=2, timing=True)
 
     def test_guest_command_status_is_returned(self):
         self.run_smoke(vcpus=2, guest_status=7)

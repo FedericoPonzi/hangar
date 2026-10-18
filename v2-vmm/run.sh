@@ -76,6 +76,42 @@ CLIPBOARD=${CLIPBOARD-1}
 case "${CLIPBOARD}" in 0|false|no|off|"") CLIPBOARD="" ;; *) CLIPBOARD=1 ;; esac
 AUTO_TEARDOWN=${AUTO_TEARDOWN-}
 case "${AUTO_TEARDOWN}" in 1|true|yes|on) AUTO_TEARDOWN=1 ;; *) AUTO_TEARDOWN="" ;; esac
+# VMM_TIMING (default OFF; set VMM_TIMING=1) -> on exit, print to stderr how long each
+#   launch phase took, host and guest (guest times are kernel uptime added to the
+#   Firecracker start, marked "~").
+VMM_TIMING=${VMM_TIMING-}
+case "${VMM_TIMING}" in 1|true|yes|on) VMM_TIMING=1 ;; *) VMM_TIMING="" ;; esac
+now_us() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then echo "${EPOCHREALTIME/[.,]/}"
+  else echo $(( $(date +%s%N) / 1000 )); fi
+}
+TIMING_T0=$(now_us)
+TIMING_LOG=""
+# tmark PHASE [USEC_SINCE_START] [guest]
+tmark() {
+  [ -n "${VMM_TIMING}" ] || return 0
+  TIMING_LOG+="${2:-$(( $(now_us) - TIMING_T0 ))} ${3:-host} $1"$'\n'
+}
+# Guest marks are "phase uptime" lines read back from the status drive; the guest is
+# untrusted, so anything but a short name and a plain decimal is dropped.
+tmark_guest() {
+  local phase up int frac
+  [ -n "${FC_START_US:-}" ] || return 0
+  while read -r phase up; do
+    [[ "${phase}" =~ ^[a-z][a-z0-9-]{0,31}$ && "${up}" =~ ^([0-9]{1,6})(\.([0-9]{1,6}))?$ ]] || continue
+    int=${BASH_REMATCH[1]}; frac=${BASH_REMATCH[3]}000000
+    tmark "${phase}" $(( FC_START_US + 10#${int} * 1000000 + 10#${frac:0:6} )) guest
+  done
+}
+timing_report() {
+  [ -n "${VMM_TIMING}" ] && [ -n "${TIMING_LOG}" ] || return 0
+  local us who phase mark
+  while read -r us who phase; do
+    mark=""; [ "${who}" = guest ] && mark="~"
+    printf '[timing] %-5s %s%d.%03ds %s\n' "${who}" "${mark}" $(( us / 1000000 )) $(( us % 1000000 / 1000 )) "${phase}"
+  done <<< "${TIMING_LOG%$'\n'}" >&2
+}
+tmark start
 if [ -n "${QUIET}" ]; then BOOT_EXTRA="quiet loglevel=0 "; else BOOT_EXTRA=""; fi
 
 # Which agent CLI to run (see common/harness.sh); all are baked into the rootfs.
@@ -235,6 +271,7 @@ if [ -z "${NO_AUTO_SETUP:-}" ]; then
   # Don't let build/setup children (e.g. daemons) inherit and pin the locks.
   ( exec {PROVISION_FD}>&- {TEARDOWN_FD}>&-; ensure_prereqs ) || exit $?
   exec {PROVISION_FD}>&- {TEARDOWN_FD}>&-
+  tmark provisioned
 fi
 
 # --- Preconditions ---------------------------------------------------------
@@ -361,6 +398,7 @@ EXPORTS=$(sudo -n "${HELPER}" export "${TAP_INDEX}" "${WORK_REAL}" "${CONFIG_REA
   && [ -n "${STAGING}" ] && [ -n "${CONFIG_STAGING}" ] \
   || { [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null || true; nfs_unexport
        die "failed to export the project and ${HARNESS} config over NFS (is the NFS server running? try: sudo ./setup-nfs.sh)"; }
+tmark exported
 
 # From here on, ANY exit must tear the export/bind down and stop the keepalive.
 cleanup() {
@@ -383,6 +421,8 @@ cleanup() {
     wait "${CLIP_PID}" 2>/dev/null || true
   fi
   rm -rf "${RUN_DIR}"
+  tmark cleaned-up
+  timing_report
 }
 trap cleanup EXIT
 
@@ -430,6 +470,7 @@ if [ -n "${CLIPBOARD}" ] && command -v python3 >/dev/null 2>&1; then
   [ -n "${CLIP_TOOL}" ] || say "==> Clipboard: no wl-copy/xclip/xsel on the host — copying from the VM is disabled"
 fi
 [ -z "${CLIP_TOOL}" ] || printf '1\n' > "${META_SRC}/clipboard"
+[ -z "${VMM_TIMING}" ] || printf '1\n' > "${META_SRC}/timing"
 # Command argv, NUL-terminated (args can't contain NUL, so this is lossless even
 # for newlines). Empty file => guest default command.
 : > "${META_SRC}/cmd"
@@ -438,6 +479,7 @@ truncate -s 16M "${META_DISK}"
 mkfs.ext4 -F -q -d "${META_SRC}" "${META_DISK}"
 rm -rf "${META_SRC}"
 truncate -s 4K "${STATUS_DISK}"
+tmark disks
 
 # --- Render the Firecracker config -----------------------------------------
 # Firecracker writes its OWN operational logs (version banner, vCPU/IO notices, "Vmm
@@ -488,6 +530,8 @@ else
   ( cd "${RUN_DIR}" && exec "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" ) <&3 &
 fi
 FC_PID=$!
+FC_START_US=$(( $(now_us) - TIMING_T0 ))
+tmark firecracker "${FC_START_US}"
 # Guest vsock port 1025 reaches the host as <uds_path>_1025 (port must match
 # vm-init.sh). setsid: Ctrl-C must not kill an in-flight copy or the clipboard
 # owner wl-copy/xclip leave behind; the bridge exits on its own once we're gone.
@@ -522,6 +566,12 @@ terminate_fc() {
 trap terminate_fc INT TERM
 FC_RC=0
 wait "${FC_PID}" || FC_RC=$?
+if [ -n "${VMM_TIMING}" ]; then
+  FC_EXIT_US=$(( $(now_us) - TIMING_T0 ))
+  # Sector 0 holds the exit status; vm-init.sh writes its marks from byte 512.
+  tmark_guest < <(dd if="${STATUS_DISK}" bs=512 skip=1 status=none 2>/dev/null | tr -d '\0')
+  tmark exited "${FC_EXIT_US}"
+fi
 # Surface Firecracker's diverted log if it died abnormally (so QUIET never swallows
 # a real boot/VMM failure).
 if [ "${FC_RC}" -ne 0 ] && { [ -s "${FC_LOG}" ] || [ -s "${FC_ERR}" ]; }; then

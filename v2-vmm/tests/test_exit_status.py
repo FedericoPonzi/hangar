@@ -110,6 +110,8 @@ fi
 status_disk=$(sed -n 's/.*"path_on_host": "\\(.*status\\.img\\)".*/\\1/p' "$config")
 [ -z "$TEST_GUEST_STATUS" ] || printf '%s\\n' "$TEST_GUEST_STATUS" |
   dd of="$status_disk" conv=notrunc status=none
+[ -z "${TEST_GUEST_TIMING:-}" ] || printf '%b' "$TEST_GUEST_TIMING" |
+  dd of="$status_disk" bs=512 seek=1 conv=notrunc status=none
 if [ -n "${TEST_FC_VSOCK_OUT:-}" ]; then
   # Like the real VMM, bind the (relative) vsock UDS from the config in our cwd.
   uds=$(sed -n 's/.*"uds_path": "\\(.*\\)".*/\\1/p' "$config")

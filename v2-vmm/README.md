@@ -165,6 +165,7 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 | `QUIET` | `1` | Hide kernel/Firecracker boot spam (`QUIET=0` for verbose). |
 | `CLIPBOARD` | `1` | Set to `0` to stop the VM from copying to the host clipboard. |
 | `AUTO_TEARDOWN` | off | Tear down networking + NFS when the last VM exits, instead of leaving them up. |
+| `VMM_TIMING` | off | Print how long each launch phase took (host and guest) on exit. `VMM_TIMING=1 ./run.sh . copilot --version` shows where startup time goes. |
 | `NO_AUTO_SETUP` | unset | Don't auto-run install/build/setup; manage each step yourself. |
 
 To update a component, delete its output and re-run (e.g. `rm rootfs.ext4`, or
@@ -205,7 +206,7 @@ is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
 used. They cover exit statuses, quiet/verbose logs, cleanup, lossless guest argv,
 NFS exports of the project and agent config, the passwordless helper and its
 installer, provisioning locks and atomic builds, resize and clipboard forwarding,
-console draining, `/etc/hosts`, harness selection and `doctor.sh`.
+console draining, `/etc/hosts`, harness selection, launch timing and `doctor.sh`.
 The real-host tests are skipped unless explicitly enabled.
 
 ### Opt-in Linux/KVM smoke tests

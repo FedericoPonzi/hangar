@@ -36,6 +36,20 @@ log() { echo "[vm-init] $*" >"${CONSOLE}" 2>/dev/null || echo "[vm-init] $*"; }
 QUIET=""
 vlog() { [ -n "${QUIET}" ] && return 0; log "$@"; }
 
+# VMM_TIMING: `mark PHASE` records the guest uptime; write_timings DEV stores the
+# marks after the exit-status sector of the status drive for run.sh to report.
+TIMING=""
+TIMINGS=""
+UPTIME_FILE=/proc/uptime
+mark() {
+  local up
+  read -r up _ 2>/dev/null <"${UPTIME_FILE}" && TIMINGS+="$1 ${up}"$'\n'
+}
+write_timings() {
+  [ "${TIMING}" = 1 ] && [ -n "${TIMINGS}" ] || return 0
+  printf '%s' "${TIMINGS}" | dd of="$1" bs=512 seek=1 conv=notrunc,fsync status=none 2>/dev/null
+}
+
 # Reset the guest; Firecracker exits on it and hands the terminal back. Drain the
 # console first: the UART sends ~16 bytes at a time and a reset discards the rest,
 # cutting off the command's last output. `reboot=k` on the kernel cmdline makes
@@ -81,6 +95,7 @@ mount -t sysfs    sys  /sys             2>/dev/null
 mount -t devtmpfs dev  /dev             2>/dev/null
 mkdir -p /dev/pts /run
 mount -t devpts   devpts /dev/pts       2>/dev/null
+mark init
 
 # 2. Metadata disk (vdb, ephemeral, regenerated every run) ------------------
 # Values are stored as raw file contents (never sourced) so unusual host
@@ -118,6 +133,7 @@ if mount -o ro /dev/vdb /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/term_rows ]      && TERM_ROWS=$(head -n1 /run/vm-meta/term_rows)
   [ -s /run/vm-meta/term_cols ]      && TERM_COLS=$(head -n1 /run/vm-meta/term_cols)
   [ -s /run/vm-meta/clipboard ]      && CLIPBOARD=$(head -n1 /run/vm-meta/clipboard)
+  [ -s /run/vm-meta/timing ]         && TIMING=$(head -n1 /run/vm-meta/timing)
   if [ -f /run/vm-meta/cmd ]; then
     while IFS= read -r -d '' arg; do ARGV+=("$arg"); done < /run/vm-meta/cmd
   fi
@@ -135,6 +151,7 @@ if ! harness_load "${HARNESS}" /home/appuser; then
 fi
 CONFIG_MNT="/home/appuser/${HARNESS_CONFIG}"
 [ "${#ARGV[@]}" -eq 0 ] && ARGV=("${HARNESS_CMD[@]}")
+mark meta
 
 # Unique hostname so concurrent VMs present distinct NFSv4 client identities.
 GUEST_HOSTNAME="copilot-fc-${INSTANCE_ID}"
@@ -158,6 +175,7 @@ if [ "$(id -u appuser 2>/dev/null)" != "${HOST_UID}" ] || \
   log "WARNING: could not remap appuser to ${HOST_UID}:${HOST_GID} (now $(id -u appuser 2>/dev/null):$(id -g appuser 2>/dev/null)); files may be owned by the wrong host user."
 fi
 chown -R "${HOST_UID}:${HOST_GID}" /home/appuser 2>/dev/null
+mark user
 
 WORKDIR="/work/${PROJECT_NAME}"
 
@@ -188,6 +206,7 @@ if [ -n "${IFACE}" ]; then
 else
   log "WARNING: no network interface found; the VM will be offline"
 fi
+mark network
 
 # 4. LIVE project + config mounts over NFSv4 ------------------------------
 # Use numeric UID/GID mapping (no idmapd needed): guest appuser uid 1000 maps to
@@ -232,9 +251,11 @@ nfs_mount() {
   return 1
 }
 if nfs_mount "${PROJECT_EXPORT}" "${WORKDIR}"; then
+  mark nfs-project
   vlog "project live-mounted over NFSv${mounted}: ${NFS_SRC} -> ${WORKDIR}"
   # Never run the agent against a throwaway config: its logins/sessions would vanish.
   if nfs_mount "${CONFIG_EXPORT}" "${CONFIG_MNT}"; then
+    mark nfs-config
     vlog "${HARNESS} config live-mounted: ${NFS_SERVER}:${CONFIG_EXPORT} -> ${CONFIG_MNT}"
   else
     RESCUE=1
@@ -317,18 +338,21 @@ CLIP_ENV=()
 # Non-login, so ~/.bash_logout (clear_console) can't wipe the screen on exit.
 # shellcheck disable=SC2016  # the inner bash must expand $@, not this shell
 SESSION_SCRIPT='"$@"; rc=$?; timeout --foreground 5 python3 -c "import signal, termios; signal.signal(signal.SIGTTOU, signal.SIG_IGN); termios.tcdrain(1)" 2>/dev/null; exit "$rc"'
+mark agent-start
 # shellcheck disable=SC2016  # the inner bash must expand $1/$@, not this shell
 setsid -w -c gosu appuser \
   env "TERM=${GUEST_TERM:-xterm-256color}" "HOME=/home/appuser" "${CLIP_ENV[@]}" "${HARNESS_ENV[@]}" \
   bash -lc 'cd "$1" 2>/dev/null || true; shift; exec "$@"' \
     bash "${RUN_DIR_GUEST}" bash -c "${SESSION_SCRIPT}" agent-session "${ARGV[@]}"
 CMD_RC=$?
+mark agent-exit
 # The requested command never ran in rescue mode, so never report success.
 [ -n "${RESCUE}" ] && [ "${CMD_RC}" -eq 0 ] && CMD_RC=1
 
 # 6. Clean shutdown ---------------------------------------------------------
 # Hand the exit status to run.sh via the raw status drive (vdc); fsync so it
 # reaches the host file before the reset below.
+write_timings /dev/vdc
 printf '%s\n' "${CMD_RC}" | dd of=/dev/vdc conv=fsync status=none 2>/dev/null \
   || log "WARNING: could not record the command's exit status"
 cd /
