@@ -71,7 +71,7 @@ If `session-store.db` is already corrupt, close every Copilot session, move
 
 | Variable | Default | |
 |----------|---------|-|
-| `HARNESS`, `AGENT_CONFIG_DIR`, `COPILOT_VERSION` | | See the [main README](../README.md); `HOST_COPILOT_DIR` also works for Copilot |
+| `HARNESS`, `AGENT_CONFIG_DIR`, `COPILOT_VERSION` | | See the [main README](../README.md); `HOST_COPILOT_HOME` also works for Copilot |
 | `VCPUS` / `MEM_MIB` | `2` / `2048` | VM CPUs and memory |
 | `SCRATCH_MB` | `8192` | Writable space in the VM on top of the image, discarded on exit |
 | `TAP_POOL_SIZE` | `8` | VMs that can run at once (applied by `doctor.sh --fix`) |

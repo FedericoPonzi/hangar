@@ -75,7 +75,7 @@ cp mcps/godot/v2-vmm/copilot-instructions.md ~/dev/my-godot-project/.github/copi
 | `MCP_PORT` | `4873` | Streamable HTTP port. |
 | `MCP_HOST` | `host.docker.internal` | Host name `install-mcp.sh` registers (the VM maps it to the `fcbr0` gateway). |
 | `BRIDGE` | `fcbr0` | Bridge the firewall rule is scoped to (must match `setup-net.sh`). |
-| `HOST_COPILOT_DIR` | `~/dev/copilot_config` | Where `install-mcp.sh` writes the config (must match `run.sh`). |
+| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Where `install-mcp.sh` writes the config (must match `run.sh`). |
 
 ## Troubleshooting
 

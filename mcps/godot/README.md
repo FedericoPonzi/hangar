@@ -23,7 +23,7 @@ same `godot` server key. Running one installer replaces that entry's endpoint;
 it does not configure both endpoints simultaneously. Re-run the matching
 installer when switching wrappers, then start a fresh agent session.
 
-To keep configurations separate, use `HOST_COPILOT_HOME` for v1 or
-`HOST_COPILOT_DIR` for v2 consistently in both the installer and wrapper commands.
+To keep configurations separate, use `HOST_COPILOT_HOME` (or `AGENT_CONFIG_DIR`)
+consistently in both the installer and wrapper commands; v1 and v2 use the same names.
 Both servers default to port 4873, so stop the existing server before starting
 the other variant.

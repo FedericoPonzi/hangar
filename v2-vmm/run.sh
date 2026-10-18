@@ -126,7 +126,7 @@ fi
 # Persistent agent auth/state — a plain host DIRECTORY per harness (inspectable,
 # shared by all instances), live-mounted into the VM over NFS like the project.
 if [ "${HARNESS}" = copilot ]; then
-  CONFIG_DIR=${AGENT_CONFIG_DIR:-${HOST_COPILOT_DIR:-"${HOME}/dev/copilot_config"}}
+  CONFIG_DIR=${AGENT_CONFIG_DIR:-${HOST_COPILOT_HOME:-"${HOME}/dev/copilot_config"}}
 else
   CONFIG_DIR=${AGENT_CONFIG_DIR:-"${HOME}/dev/${HARNESS}_config"}
 fi

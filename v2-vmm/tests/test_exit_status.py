@@ -191,7 +191,7 @@ exit "$TEST_FC_STATUS"
             "HOME": str(self.root),
             "NO_AUTO_SETUP": "1",
             "AUTO_TEARDOWN": "0",
-            "HOST_COPILOT_DIR": str(self.config),
+            "HOST_COPILOT_HOME": str(self.config),
             "STAGING_ROOT": str(self.staging),
             "VMM_PRIV_DIR": str(self.root / "no-priv-helper"),
             "VMM_PRIV_STAGING_ROOT": str(self.staging),
