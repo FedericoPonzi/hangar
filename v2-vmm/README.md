@@ -1,10 +1,11 @@
-# Copilot CLI in a Firecracker microVM (v2)
+# Agent CLIs in a Firecracker microVM (v2)
 
 Run the [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/cli-getting-started)
-inside a lightweight [Firecracker](https://firecracker-microvm.github.io/) microVM
-instead of a Docker container (v1). Nothing is installed on the host and you never
-log in to GitHub on the host. Your project is **live-mounted** over NFS, so edits
-Copilot makes in the VM land on the host immediately (and vice-versa).
+(or Claude Code, Gemini CLI or Codex) inside a lightweight
+[Firecracker](https://firecracker-microvm.github.io/) microVM instead of a Docker
+container (v1). Nothing is installed on the host and you never log in to the
+agent on the host. Your project is **live-mounted** over NFS, so edits the agent
+makes in the VM land on the host immediately (and vice-versa).
 
 ## Requirements
 
@@ -30,8 +31,8 @@ Both versions use Docker for image builds. If needed, an optional
 
 ## Overview
 
-- `build.sh` assembles a toolchain (Node, gh, git, Copilot, Java/Python/Rust) into
-  a bootable `rootfs.ext4`; `vm-init.sh` is its init (PID 1).
+- `build.sh` assembles a toolchain (Node, gh, git, Java/Python/Rust, and the
+  Copilot, Claude Code, Gemini and Codex CLIs) into a bootable `rootfs.ext4`; `vm-init.sh` is its init (PID 1).
 - `install-firecracker.sh` fetches the `firecracker` binary + matching kernel.
 - `setup-net.sh` creates a bridge + tap pool + NAT so VMs reach the internet.
   Inside the VM, `host.docker.internal` resolves to the host's bridge address
@@ -44,7 +45,7 @@ Both versions use Docker for image builds. If needed, an optional
   for those root-only steps, so `run.sh` never prompts for a password.
 - `doctor.sh` checks the host and, with `--fix`, runs whichever of the above are
   still needed.
-- `run.sh` boots one microVM per run, runs Copilot on the console, and reboots the
+- `run.sh` boots one microVM per run, runs the agent on the console, and resets the
   guest on exit (which makes Firecracker exit and hands your terminal back).
 - `winsize.py` keeps the guest console in sync when you resize your terminal:
   `run.sh` forwards each resize over Firecracker's vsock to a small agent that
@@ -54,16 +55,16 @@ Both versions use Docker for image builds. If needed, an optional
   cost doesn't grow with the image). `vm-init.sh` overlays it with a fresh, sparse
   per-run scratch disk (`SCRATCH_MB`), so guest writes never touch the shared
   image and are discarded when the VM exits.
-- Copying in Copilot lands on your **host clipboard**. The guest's `xclip` is the
+- Copying in the agent lands on your **host clipboard**. The guest's `xclip` is the
   shared [clip-shim](../common/clipboard/clip-shim); it sends the text over vsock
   to [clip-bridge.py](../common/clipboard/clip-bridge.py), which `run.sh` starts
   per VM and which pipes into `wl-copy` (or `xclip`/`xsel`). It's one-way: the
   guest can't read your clipboard or reach your display. Needs `python3` and one
   of those tools on the host; otherwise `run.sh` notes it and carries on.
-- Inside the VM, Copilot can install extra packages on demand with **passwordless
+- Inside the VM, the agent can install extra packages on demand with **passwordless
   `sudo` restricted to `apt`/`apt-get`** (`sudo apt-get update && sudo apt-get
-  install -y <pkg>`). These installs live only in the running VM and are gone once
-  it powers off — bake anything permanent into the rootfs via the `Dockerfile` +
+  install -y <pkg>`). These installs live only in the running VM and are gone when
+  it exits — bake anything permanent into the rootfs via the `Dockerfile` +
   `./build.sh`.
 
 Bridge/tap/NAT rules, per-run exports, and `/run` markers are runtime state;
@@ -138,7 +139,7 @@ Extra arguments after the project path become the guest command, passed through
 exactly (newlines, empty strings, and spaces are preserved), e.g.
 `./run.sh . copilot -p $'first line\nsecond line'`.
 
-Exit Copilot (or `exit` a shell) to return — the VM reboots and Firecracker exits
+Exit the agent (or `exit` a shell) to return — the VM resets and Firecracker exits
 cleanly. `run.sh` exits with the guest command's status (e.g.
 `./run.sh . sh -c 'exit 3'` returns 3), so it works in scripts and CI. If the console ever wedges, from another terminal run `./stop.sh` (or
 `./stop.sh <slot>`).
@@ -201,15 +202,17 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
 These execute the launcher in temporary fixtures with mocked privileged/network
 commands and tiny disk placeholders. Only the fixture's `/dev/kvm` precondition
 is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
-used. Success, exact VMM and guest-command statuses, missing guest status, quiet/verbose logs, cleanup, lossless
-guest argv encoding/decoding, and default Copilot state write-back are checked.
+used. They cover exit statuses, quiet/verbose logs, cleanup, lossless guest argv,
+NFS exports of the project and agent config, the passwordless helper and its
+installer, provisioning locks and atomic builds, resize and clipboard forwarding,
+console draining, `/etc/hosts`, harness selection and `doctor.sh`.
 The real-host tests are skipped unless explicitly enabled.
 
 ### Opt-in Linux/KVM smoke tests
 
-Run on your configured host, not inside the wrapper container. Install Python 3,
-build/install the v2 artifacts, and set up networking/NFS using the instructions
-above first. The smoke tests do **not** install or auto-provision anything.
+Run on your configured host, not inside the wrapper container. Install Python 3
+and run `./v2-vmm/doctor.sh --fix` first (the "Ready" line means you're set). The
+smoke tests do **not** install or auto-provision anything.
 They currently require the default bridge/tap/subnet settings.
 
 Exit other v2 sessions and do not launch new ones during these tests, especially
@@ -234,9 +237,10 @@ repeats the first with `HARNESS=codex` (state goes to `~/.codex`, and all four a
 CLIs are installed); the last uses an invalid zero-vCPU
 configuration and checks that the launcher reports VMM failure and returns
 nonzero. With the helper installed, one more forgets cached sudo credentials
-(`sudo -k`) and boots without a terminal, so any password prompt would fail it. If `vm-init.sh`, `Dockerfile`, `winsize.py`, `common/clipboard/clip-shim` or `common/harness.sh` changed since your last build, the tests stop with a stale-rootfs error: rebuild with `./v2-vmm/build.sh`
-(no arguments). After a host reboot, rerun
-`sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh` first.
+(`sudo -k`) and boots without a terminal, so any password prompt would fail it.
+If a rootfs source (`ROOTFS_SOURCES` in `stamps.sh`) changed since your last
+build, the tests stop with a stale-rootfs error. After a host reboot or an
+update, rerun `./v2-vmm/doctor.sh --fix`.
 
 Each test uses a temporary project/config and an isolated launcher directory,
 shares the real slot locks, and still performs normal per-run NFS
@@ -248,7 +252,3 @@ own instance. On failure, logs and temporary artifacts are retained and the test
 prints their path and a test-specific emergency stop command. Do not delete that
 directory while its VM or NFS mount remains active. Send the test output and
 retained `stdout.log`/`stderr.log` when reporting a failure.
-
-Optional manual QA: start your usual interactive session, confirm the terminal
-still works, then exit normally. No manual fault injection or changes to your
-real Copilot config are needed for this fix.

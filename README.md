@@ -1,17 +1,18 @@
 # Copilot Wrapper
 
-Run GitHub Copilot CLI in an isolated development environment, with tools and
-authentication kept separate from your host installation. This repository
+Run an AI coding agent CLI (GitHub Copilot by default, or Claude Code, Gemini CLI
+or Codex) in an isolated development environment, with tools and authentication
+kept separate from your host installation. This repository
 contains two implementations and optional host-side MCP integrations.
 
 | Implementation | Runtime | Project access | Requirements |
 |----------------|---------|----------------|--------------|
 | [v1 Docker](v1-docker/README.md) | Docker container | Bind mount | Docker Engine |
-| [v2 VMM](v2-vmm/README.md) | Firecracker microVM with a separate guest kernel | NFS live mount | Linux, accessible KVM, Docker for builds, host networking and NFS setup |
+| [v2 VMM](v2-vmm/README.md) | Firecracker microVM with a separate guest kernel | NFS live mount | Linux, accessible KVM, Docker for builds, NFS server (`doctor.sh --fix` sets up the rest) |
 
-V1 is the simpler starting point. V2 is experimental: it provides a separate
-guest kernel but has additional host setup and outstanding persistence and
-lifecycle limitations. This reorganization does not resolve those limitations.
+V1 is the simpler starting point. V2 gives each run its own guest kernel and
+network stack, at the cost of KVM and a one-time host setup. Both keep the
+agent's state in a live-mounted host directory and return the agent's exit status.
 Both implementations give the agent writable access to the project you pass;
 neither is a backup or a disposable copy of your working tree.
 

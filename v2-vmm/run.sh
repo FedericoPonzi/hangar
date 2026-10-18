@@ -11,8 +11,9 @@
 #
 # Your project directory is LIVE-mounted into the VM over NFS: edits made by
 # Copilot inside the VM appear on the host immediately (and vice-versa), exactly
-# like a normal shared folder — no copy-in/out, no waiting for poweroff. This
-# requires a one-time (per host boot) `sudo ./setup-net.sh` and `sudo ./setup-nfs.sh`.
+# like a normal shared folder — no copy-in/out, no waiting for poweroff. Missing
+# pieces (Firecracker, rootfs, per-boot network + NFS) are set up on first launch;
+# `./doctor.sh` reports what's missing and `./doctor.sh --fix` sets it up ahead.
 #
 # The project can live ANYWHERE on your filesystem. run.sh exports ONLY that one
 # folder, ONLY to this VM's IP, for the lifetime of the VM, then unexports it on
@@ -23,9 +24,10 @@
 # its own scratch disk (over the shared read-only rootfs), tap + guest IP, and per-VM NFS export. NFS makes shared
 # project access safe (it's a real shared filesystem).
 #
-# run.sh uses `sudo` for the per-project NFS export/unexport (it prompts once, up
-# front) and for the per-boot setup scripts — or, after a one-time
-# `sudo ./install-privileged.sh`, a passwordless root-owned helper instead.
+# Root-only steps (the per-run NFS export/unexport, the per-boot setup) go through
+# vmm-priv: the root-owned, passwordless copy from a one-time
+# `sudo ./install-privileged.sh` if current, otherwise this repo's copy under
+# `sudo` (one password prompt per launch).
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

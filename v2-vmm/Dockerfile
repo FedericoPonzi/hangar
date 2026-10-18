@@ -4,8 +4,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Base toolchain + guest runtime helpers.
 # iproute2  -> `ip` for in-VM networking
-# util-linux-> `setsid` (controlling-tty for the interactive Copilot TUI)
-# busybox   -> `poweroff -f` to shut the VM down cleanly on exit
+# util-linux-> `setsid` (controlling-tty for the interactive agent TUI)
+# busybox   -> `reboot -f` to reset the VM on exit (Firecracker then exits)
 # gosu      -> drop from PID1/root to the non-root appuser inside the VM
 # nfs-common-> /sbin/mount.nfs so the guest can LIVE-mount the project over NFSv4
 # netbase   -> /etc/protocols + /etc/services; without it mount.nfs fails with
@@ -57,15 +57,15 @@ RUN printf '%s\n' \
       'export PATH=/usr/local/cargo/bin:$PATH' \
       > /etc/profile.d/rust.sh && chmod 644 /etc/profile.d/rust.sh
 
-# Non-root user. UID/GID 1000 mirrors the typical first host user so files the VM
-# writes to your project over NFS are owned by you on the host.
+# Non-root user. Files it writes over NFS are owned by you on the host whatever
+# its uid: vmm-priv exports with all_squash + your uid/gid.
 RUN userdel -r node 2>/dev/null || true \
   && groupdel node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
   && mkdir -p /home/appuser/.copilot /home/appuser/.claude /home/appuser/.gemini /home/appuser/.codex \
   && chown -R 1000:1000 /home/appuser
 
-# Allow Copilot (running as the non-root appuser) to install packages on demand.
+# Allow the agent (running as the non-root appuser) to install packages on demand.
 # Least-privilege: passwordless sudo is restricted to apt/apt-get only. This file
 # is baked into the exported rootfs by build.sh.
 RUN printf '%s\n' 'appuser ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt' \

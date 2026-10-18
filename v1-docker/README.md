@@ -1,14 +1,14 @@
-# Copilot CLI in Docker (v1)
+# Agent CLIs in Docker (v1)
 
-A containerized [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/cli-getting-started) environment. Authenticate once inside the container and the credentials persist across runs — no GitHub login needed on the host.
+A containerized [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/cli-getting-started) environment (Claude Code, Gemini CLI and Codex are included too; see `HARNESS`). Authenticate once inside the container and the credentials persist across runs — no login needed on the host.
 
 ## What's Inside
 
-- **Node.js 20** (slim) with `@github/copilot` installed globally
+- **Node.js 20** (slim) with `@github/copilot`, `@anthropic-ai/claude-code`, `@google/gemini-cli` and `@openai/codex` installed globally
 - **GitHub CLI** (`gh`) for authentication
 - **Git** for version control
 - Runs as a **non-root user** with UID/GID mapped to your host user, so files created in mounted directories have correct ownership
-- Copilot can install extra packages on demand with **passwordless `sudo` restricted to `apt`/`apt-get`** (e.g. `sudo apt-get update && sudo apt-get install -y <pkg>`). These installs are ephemeral and are lost when the container is removed.
+- The agent can install extra packages on demand with **passwordless `sudo` restricted to `apt`/`apt-get`** (e.g. `sudo apt-get update && sudo apt-get install -y <pkg>`). These installs are ephemeral and are lost when the container is removed.
 
 ## Quick Start
 
@@ -157,7 +157,7 @@ HOST_COPILOT_HOME=~/my-copilot-config \
 
 | File | Description |
 |------|-------------|
-| `Dockerfile` | Image definition: Node.js + gh + Copilot CLI |
+| `Dockerfile` | Image definition: Node.js + gh + agent CLIs |
 | `entrypoint.sh` | UID/GID remapping, then drops to non-root user  |
 | `build.sh` | `docker build` wrapper |
 | `run.sh` | `docker run` wrapper with proper mounts |

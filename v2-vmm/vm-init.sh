@@ -10,8 +10,8 @@
 #   4. LIVE-mount the host project and the agent's config dir (e.g.
 #      /home/appuser/.copilot) over NFSv4 — real shared filesystems, not copies.
 #   5. Hand the serial console to the requested command running as `appuser`
-#      with a real controlling terminal (so the Copilot TUI is interactive).
-#   6. Sync, unmount, and power the VM off.
+#      with a real controlling terminal (so the agent's TUI is interactive).
+#   6. Record the exit status, sync, unmount, and reset the VM (Firecracker exits).
 #
 # Network values here MUST match setup-net.sh; NFS server is the host gateway.
 set +e
