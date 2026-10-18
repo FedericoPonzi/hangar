@@ -19,8 +19,7 @@ fi
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PRIV_DIR=${PRIV_DIR:-/usr/local/libexec/copilot-wrapper-v2}
 SUDOERS_FILE=${SUDOERS_FILE:-/etc/sudoers.d/copilot-wrapper-v2}
-# MUST match run.sh's priv_stamp.
-SOURCES=(vmm-priv setup-net.sh setup-nfs.sh teardown-net.sh teardown-nfs.sh)
+source "${SCRIPT_DIR}/stamps.sh"
 
 if [ "${1:-}" = --uninstall ]; then
   rm -f "${SUDOERS_FILE}"
@@ -35,10 +34,10 @@ TARGET_USER=${SUDO_USER:-}
   || die "run it with sudo from the user who will use run.sh (SUDO_USER='${TARGET_USER}')"
 
 mkdir -p "${PRIV_DIR}"
-for f in "${SOURCES[@]}"; do
+for f in "${PRIV_SOURCES[@]}"; do
   install -m 0755 "${SCRIPT_DIR}/${f}" "${PRIV_DIR}/${f}"
 done
-( cd "${PRIV_DIR}" && cat "${SOURCES[@]}" ) | sha256sum | cut -d' ' -f1 > "${PRIV_DIR}/VERSION"
+priv_stamp "${PRIV_DIR}" > "${PRIV_DIR}/VERSION"
 chmod 0755 "${PRIV_DIR}"
 chmod 0644 "${PRIV_DIR}/VERSION"
 chown -R root:root "${PRIV_DIR}"

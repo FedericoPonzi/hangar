@@ -16,6 +16,12 @@ Linux + KVM only (Firecracker needs `/dev/kvm`).
 | **Docker** | Used by `build.sh` to assemble the rootfs. |
 | **Packages** | `sudo apt-get install -y e2fsprogs iproute2 iptables util-linux nfs-kernel-server curl tar` |
 
+Check a host with `./doctor.sh`: it reports what is ready, what `run.sh` or
+`./doctor.sh --fix` will set up for you, and what only you can fix (with the
+command or package to install). `--fix` fetches Firecracker and the kernel, builds
+the rootfs, installs the passwordless helper (below) and starts networking + NFS,
+so the first `run.sh` boots straight away.
+
 > No `/dev/kvm`? Firecracker can't boot — use the
 > [v1 Docker version](../v1-docker/README.md), or enable nested virtualization.
 
@@ -36,6 +42,8 @@ Both versions use Docker for image builds. If needed, an optional
   pass, only to that VM's IP**, then unexports on exit — nothing else is shared.
 - `install-privileged.sh` (optional, once) installs `vmm-priv`, a root-owned helper
   for those root-only steps, so `run.sh` never prompts for a password.
+- `doctor.sh` checks the host and, with `--fix`, runs whichever of the above are
+  still needed.
 - `run.sh` boots one microVM per run, runs Copilot on the console, and reboots the
   guest on exit (which makes Firecracker exit and hands your terminal back).
 - `winsize.py` keeps the guest console in sync when you resize your terminal:

@@ -18,7 +18,7 @@ class BuildTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.vm = self.root / "vm"
         self.vm.mkdir()
-        copy_sources(self.vm, ("build.sh", *ROOTFS_SOURCES))
+        copy_sources(self.vm, ("build.sh", "stamps.sh", *ROOTFS_SOURCES))
         self.rootfs = self.vm / "rootfs.ext4"
         self.rootfs.write_text("OLD")
         self.stamp_file = self.vm / "rootfs.ext4.buildinfo"

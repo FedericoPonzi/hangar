@@ -80,6 +80,7 @@ if [ -n "${QUIET}" ]; then BOOT_EXTRA="quiet loglevel=0 "; else BOOT_EXTRA=""; f
 HARNESS=${HARNESS:-copilot}
 # shellcheck source=../common/harness.sh
 source "${SCRIPT_DIR}/../common/harness.sh"
+source "${SCRIPT_DIR}/stamps.sh"
 if ! harness_load "${HARNESS}" /home/appuser; then
   echo "Error: unknown HARNESS '${HARNESS}' (supported: ${HARNESSES})" >&2
   exit 1
@@ -147,9 +148,8 @@ esac
 PRIV_DIR=${VMM_PRIV_DIR:-/usr/local/libexec/copilot-wrapper-v2}
 PRIV_HELPER="${PRIV_DIR}/vmm-priv"
 # MUST match install-privileged.sh's VERSION.
-priv_stamp() { ( cd "${SCRIPT_DIR}" && cat vmm-priv setup-net.sh setup-nfs.sh teardown-net.sh teardown-nfs.sh 2>/dev/null ) | sha256sum | cut -d' ' -f1; }
 PRIV=""
-if [ -x "${PRIV_HELPER}" ] && [ "$(cat "${PRIV_DIR}/VERSION" 2>/dev/null)" = "$(priv_stamp)" ] \
+if [ -x "${PRIV_HELPER}" ] && [ "$(cat "${PRIV_DIR}/VERSION" 2>/dev/null)" = "$(priv_stamp "${SCRIPT_DIR}" 2>/dev/null)" ] \
     && sudo -n -l "${PRIV_HELPER}" >/dev/null 2>&1; then
   PRIV=1
 fi
@@ -174,7 +174,7 @@ run_setup() {
 #
 # Stamp of the guest-baked sources; used both here (rebuild-if-stale) and as a
 # hard precondition further down.
-source_stamp() { cat "${SCRIPT_DIR}/vm-init.sh" "${SCRIPT_DIR}/Dockerfile" "${SCRIPT_DIR}/winsize.py" "${CLIP_DIR}/clip-shim" "${SCRIPT_DIR}/../common/harness.sh" 2>/dev/null | sha256sum | cut -d' ' -f1; }
+source_stamp() { rootfs_stamp "${SCRIPT_DIR}" 2>/dev/null; }
 EXPECTED_STAMP=$(source_stamp)
 
 ensure_prereqs() {

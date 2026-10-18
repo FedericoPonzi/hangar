@@ -148,6 +148,7 @@ class HostSmokeTests(unittest.TestCase):
         copy_sources(vm, (
             "run.sh",
             "stop.sh",
+            "stamps.sh",
             *ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "../common/clipboard/clip-bridge.py",

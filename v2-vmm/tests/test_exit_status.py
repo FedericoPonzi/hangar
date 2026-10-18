@@ -44,6 +44,7 @@ class LauncherFixture(unittest.TestCase):
             *test_host_smoke.ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "stop.sh",
+            "stamps.sh",
             "../common/clipboard/clip-bridge.py",
             *test_host_smoke.PRIV_SOURCES,
         ))
