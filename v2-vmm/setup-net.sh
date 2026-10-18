@@ -4,11 +4,12 @@
 # Requires root (run with sudo). Run once per host boot.
 #
 #   sudo ./setup-net.sh                 # default pool of 8 taps
-#   sudo TAP_POOL_SIZE=16 ./setup-net.sh
+#   sudo TAP_POOL_SIZE=16 ./setup-net.sh # grow it (TAP_POOL_SIZE=16 ./doctor.sh --fix does this)
 #
 # All VMs share one bridge (the gateway). Each running VM claims one tap from the
 # pool and gets a distinct guest IP, so you can run many copilot-wrapper-v2
-# instances concurrently. Values here MUST match run.sh / vm-init.sh.
+# instances concurrently; run.sh uses every tap that exists. Values here MUST match
+# run.sh / vm-init.sh.
 set -euo pipefail
 
 BRIDGE=${BRIDGE:-fcbr0}
@@ -17,6 +18,11 @@ BRIDGE_CIDR=${BRIDGE_CIDR:-24}
 VM_SUBNET=${VM_SUBNET:-172.16.0.0/24}
 TAP_PREFIX=${TAP_PREFIX:-fc-tap}
 TAP_POOL_SIZE=${TAP_POOL_SIZE:-8}
+# 1-200: guest IPs are 172.16.0.(10+slot) and vmm-priv accepts slots up to 200.
+if ! [[ "${TAP_POOL_SIZE}" =~ ^[1-9][0-9]{0,2}$ ]] || [ "${TAP_POOL_SIZE}" -gt 200 ]; then
+  echo "TAP_POOL_SIZE must be 1-200 (got '${TAP_POOL_SIZE}')." >&2
+  exit 1
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "This script must be run as root: sudo $0" >&2

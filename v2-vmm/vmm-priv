@@ -7,7 +7,7 @@
 #                                         # the slot's staging dirs, export both to the
 #                                         # slot's guest IP only; prints both paths
 #   vmm-priv unexport SLOT
-#   vmm-priv setup-net | setup-nfs | teardown
+#   vmm-priv setup-net [SLOTS] | setup-nfs | teardown
 #
 # Everything is derived from SLOT and the sudo caller (SUDO_UID/SUDO_GID, which sudo
 # sets and the caller can't override); nothing else is taken from the caller.
@@ -40,11 +40,13 @@ as_caller() {
 }
 
 # The setup/teardown scripts honour env overrides; give them a clean environment.
+# run_script SCRIPT [VAR=VALUE...]: only the listed, already-validated variables pass.
 run_script() {
+  local script=$1; shift
   if [ -n "${ROOT}" ]; then
-    env -i PATH="${PATH}" SUDO_USER="${SUDO_USER:-}" "${HERE}/$1"
+    env -i PATH="${PATH}" SUDO_USER="${SUDO_USER:-}" "$@" "${HERE}/${script}"
   else
-    "${HERE}/$1"
+    env -u TAP_POOL_SIZE "$@" "${HERE}/${script}"
   fi
 }
 
@@ -130,14 +132,23 @@ case "${cmd}" in
     with_lock
     do_unexport
     ;;
-  setup-net|setup-nfs)
-    [ "$#" -eq 0 ] || die "usage: ${cmd}"
-    run_script "${cmd}.sh"
+  setup-net)
+    [ "$#" -le 1 ] || die "usage: setup-net [SLOTS]"
+    if [ "$#" -eq 1 ]; then
+      [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$1" -le 200 ] || die "invalid slot count '$1' (1-200)"
+      run_script setup-net.sh TAP_POOL_SIZE="$1"
+    else
+      run_script setup-net.sh
+    fi
+    ;;
+  setup-nfs)
+    [ "$#" -eq 0 ] || die "usage: setup-nfs"
+    run_script setup-nfs.sh
     ;;
   teardown)
     [ "$#" -eq 0 ] || die "usage: teardown"
     run_script teardown-nfs.sh
     run_script teardown-net.sh
     ;;
-  *) die "usage: vmm-priv export SLOT PROJECT CONFIG | unexport SLOT | setup-net | setup-nfs | teardown" ;;
+  *) die "usage: vmm-priv export SLOT PROJECT CONFIG | unexport SLOT | setup-net [SLOTS] | setup-nfs | teardown" ;;
 esac

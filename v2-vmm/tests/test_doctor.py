@@ -42,12 +42,17 @@ class DoctorFixture(unittest.TestCase):
             [ "$1" = -n ] && shift
             exec "$@"
         """)
-        self.write(self.bin / "ip", f'[ "$*" = "link show fc-tap0" ] && [ -e "{self.net_up}" ]')
+        self.taps = self.root / "taps"
+        self.write(self.bin / "ip", f'''
+            [ "$1 $2" = "link show" ] && [ -e "{self.net_up}" ] || exit 1
+            n=${{3#fc-tap}}
+            [ "$n" -lt "$(cat "{self.taps}" 2>/dev/null || echo 1)" ]
+        ''')
 
         self.helper = self.write(self.root / "vmm-priv", f"""
             echo "helper $1" >> "{self.calls}"
             case "$1" in
-              setup-net) touch "{self.net_up}" ;;
+              setup-net) touch "{self.net_up}"; [ -z "${{2:-}}" ] || echo "$2" > "{self.taps}" ;;
               setup-nfs) touch "{self.staging}/nfs-ready" ;;
             esac
         """)
@@ -87,10 +92,11 @@ class DoctorFixture(unittest.TestCase):
         self.net_up.touch()
         (self.staging / "nfs-ready").touch()
 
-    def doctor(self, *args):
+    def doctor(self, *args, **env):
         result = subprocess.run(
             ["bash", str(self.vm / "doctor.sh"), *args],
             env={
+                **env,
                 "PATH": str(self.bin),
                 "HOME": str(self.root),
                 "USER": "alice",
@@ -175,6 +181,30 @@ class DoctorCheckTests(DoctorFixture):
         self.assertRegex(out, r"todo .*NFS")
         self.assertIn("--fix", out)
 
+    def test_reports_the_slot_count(self):
+        self.taps.write_text("8\n")
+        rc, out, _ = self.doctor()
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"ok +VM network \(8 slots\)")
+
+    def test_fewer_slots_than_requested_is_todo(self):
+        self.taps.write_text("8\n")
+        rc, out, _ = self.doctor(TAP_POOL_SIZE="16")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(out, r"todo .*8 slots.*16")
+
+    def test_more_slots_than_requested_is_fine(self):
+        self.taps.write_text("8\n")
+        rc, out, _ = self.doctor(TAP_POOL_SIZE="4")
+        self.assertNotIn("todo", out)
+
+    def test_bad_pool_size_fails(self):
+        for size in ("0", "201", "abc"):
+            with self.subTest(size=size):
+                rc, out, _ = self.doctor(TAP_POOL_SIZE=size)
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, r"FAIL .*TAP_POOL_SIZE")
+
     def test_optional_features_warn(self):
         (self.bin / "python3").unlink()
         (self.bin / "wl-copy").unlink()
@@ -216,6 +246,13 @@ class DoctorFixTests(DoctorFixture):
             f"sudo -n {self.priv}/vmm-priv setup-nfs",
             "helper setup-nfs",
         ])
+
+    def test_fix_grows_the_pool(self):
+        self.taps.write_text("8\n")
+        rc, out, calls = self.doctor("--fix", TAP_POOL_SIZE="16")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, [f"sudo -n {self.priv}/vmm-priv setup-net 16", "helper setup-net"])
+        self.assertIn("16 slots", out)
 
     def test_fix_reports_a_failed_step(self):
         (self.vm / "rootfs.ext4.buildinfo").write_text("old\n")

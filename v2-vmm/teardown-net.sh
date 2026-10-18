@@ -2,14 +2,12 @@
 # teardown-net.sh — remove the bridge, tap pool, and NAT rules created by
 # setup-net.sh. Requires root (run with sudo).
 #
-#   sudo ./teardown-net.sh
-#   sudo TAP_POOL_SIZE=16 ./teardown-net.sh   # match the size you set up with
+#   sudo ./teardown-net.sh              # removes every tap, whatever the pool size
 set -euo pipefail
 
 BRIDGE=${BRIDGE:-fcbr0}
 VM_SUBNET=${VM_SUBNET:-172.16.0.0/24}
 TAP_PREFIX=${TAP_PREFIX:-fc-tap}
-TAP_POOL_SIZE=${TAP_POOL_SIZE:-8}
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "This script must be run as root: sudo $0" >&2
@@ -27,13 +25,8 @@ if [ -n "${WAN_IFACE}" ]; then
     -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || true
 fi
 
-i=0
-while [ "${i}" -lt "${TAP_POOL_SIZE}" ]; do
-  tap="${TAP_PREFIX}${i}"
-  if ip link show "${tap}" >/dev/null 2>&1; then
-    ip link del "${tap}"
-  fi
-  i=$(( i + 1 ))
+for tap in $(ip -o link show | awk -F': ' '{print $2}' | sed 's/@.*//' | grep -E "^${TAP_PREFIX}[0-9]+$"); do
+  ip link del "${tap}"
 done
 
 if ip link show "${BRIDGE}" >/dev/null 2>&1; then

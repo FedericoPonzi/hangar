@@ -1,0 +1,128 @@
+import fcntl
+import sqlite3
+import subprocess
+import unittest
+
+from test_exit_status import LauncherFixture
+from test_session_db import SCHEMA, add_turn
+
+
+PRIVATE = ".copilot-wrapper-v2"
+# Runs as the fake Firecracker: act as the guest's agent on its private copy.
+GUEST_WRITES = f"""
+d="$TEST_CONFIG/$(cat "$TEST_META_DIR/private_dir")"
+[ -f "$d/session-store.db" ] || {{ echo "no private db in $d" >&2; exit 97; }}
+python3 - "$d/session-store.db" <<'PY'
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+if not db.execute("SELECT 1 FROM sqlite_master").fetchone():
+    db.executescript(os.environ["TEST_SCHEMA"])  # a fresh agent creates its schema
+db.execute("INSERT INTO sessions (id, updated_at) VALUES ('vm', '2026-05-01')")
+db.execute("INSERT INTO turns (session_id, turn_index, user_message) VALUES ('vm', 0, 'from the vm')")
+db.close()
+PY
+"""
+
+
+class PrivateDbTests(LauncherFixture):
+    def setUp(self):
+        super().setUp()
+        self.meta = self.root / "meta"
+        self.meta.mkdir()
+        self.master = self.config / "session-store.db"
+        db = sqlite3.connect(self.master, isolation_level=None)
+        db.execute("PRAGMA journal_mode = WAL")
+        db.executescript(SCHEMA)
+        add_turn(db, "host", 0, "from the host", "2026-01-01")
+        db.close()
+        self.env.update(TEST_META_DIR=str(self.meta), TEST_CONFIG=str(self.config),
+                        TEST_SCHEMA=SCHEMA)
+
+    def turns(self):
+        db = sqlite3.connect(self.master)
+        try:
+            return db.execute("SELECT session_id, user_message FROM turns ORDER BY 1").fetchall()
+        finally:
+            db.close()
+
+    def leftovers(self):
+        return sorted(p.name for p in (self.config / PRIVATE).glob("run.*"))
+
+    def leftover(self, name, message):
+        """A run dir whose launcher died before merging (as after a host crash)."""
+        d = self.config / PRIVATE / name
+        d.mkdir(parents=True)
+        tool = str(self.vm / "session-db.py")
+        subprocess.run(["python3", tool, "snapshot", str(self.master), str(d / "session-store.db")],
+                       check=True)
+        db = sqlite3.connect(d / "session-store.db", isolation_level=None)
+        add_turn(db, name, 0, message, "2026-04-01")
+        db.close()
+        return d
+
+    def test_vm_writes_a_private_copy_merged_on_exit(self):
+        self.env["TEST_FC_HOOK"] = GUEST_WRITES
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.meta / "private_dir").read_text(), rf"^{PRIVATE}/run\.[A-Za-z0-9]+\n$")
+        self.assertEqual(self.turns(), [("host", "from the host"), ("vm", "from the vm")])
+        self.assertEqual(self.leftovers(), [])
+        self.assert_cleaned_up()
+
+    def test_first_run_without_a_master_creates_it(self):
+        for f in self.config.glob("session-store.db*"):
+            f.unlink()
+        self.env["TEST_FC_HOOK"] = GUEST_WRITES
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.turns(), [("vm", "from the vm")])
+
+    def test_harness_without_sqlite_gets_no_private_dir(self):
+        self.env.update(HARNESS="codex", AGENT_CONFIG_DIR=str(self.config))
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.meta / "private_dir").exists())
+        self.assertFalse((self.config / PRIVATE).exists())
+
+    def test_leftover_from_a_dead_run_is_merged_at_next_launch(self):
+        self.leftover("run.dead01", "lost in a crash")
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(("run.dead01", "lost in a crash"), self.turns())
+        self.assertEqual(self.leftovers(), [])
+
+    def test_leftover_of_a_running_vm_is_left_alone(self):
+        d = self.leftover("run.live01", "still running")
+        with open(d / "owner.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(("run.live01", "still running"), self.turns())
+        self.assertEqual(self.leftovers(), ["run.live01"])
+
+    def test_failed_merge_keeps_the_copy_and_warns(self):
+        self.env["TEST_FC_HOOK"] = GUEST_WRITES + '\nrm "$d/session-store.db.base.json"\n'
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("session-db", result.stderr)
+        self.assertIn("kept", result.stderr)
+        self.assertEqual(len(self.leftovers()), 1)
+        self.assertEqual(self.turns(), [("host", "from the host")])
+        self.assert_cleaned_up()
+
+    def test_unreadable_master_stops_before_boot(self):
+        for f in self.config.glob("session-store.db*"):
+            f.unlink()
+        self.master.write_bytes(b"not a database" * 100)
+        self.env["TEST_FC_HOOK"] = "touch \"$TEST_CONFIG/booted\""
+        result = self.run_launcher(0, 1, "")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("session-store.db", result.stderr)
+        self.assertFalse((self.config / "booted").exists())
+        self.assertEqual(self.master.read_bytes(), b"not a database" * 100)
+        self.assertEqual(self.leftovers(), [])
+        self.assert_cleaned_up()
+
+
+if __name__ == "__main__":
+    unittest.main()

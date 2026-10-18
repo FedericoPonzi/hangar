@@ -37,7 +37,7 @@ class HelperFixture(unittest.TestCase):
         for name in PRIV_SOURCES[1:]:
             write_command(
                 self.helper_dir / name,
-                f'printf "{name} SUDO_USER=%s\\n" "${{SUDO_USER:-}}" >> "$TEST_CALLS"\n',
+                f'printf "{name} SUDO_USER=%s%s\\n" "${{SUDO_USER:-}}" "${{TAP_POOL_SIZE:+ TAP_POOL_SIZE=$TAP_POOL_SIZE}}" >> "$TEST_CALLS"\n',
             )
         self.env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
@@ -144,6 +144,7 @@ class HelperTests(HelperFixture):
     def test_setup_and_teardown_run_the_installed_scripts(self):
         for args, expected in {
             ("setup-net",): ["setup-net.sh SUDO_USER=alice"],
+            ("setup-net", "16"): ["setup-net.sh SUDO_USER=alice TAP_POOL_SIZE=16"],
             ("setup-nfs",): ["setup-nfs.sh SUDO_USER=alice"],
             ("teardown",): ["teardown-nfs.sh SUDO_USER=alice", "teardown-net.sh SUDO_USER=alice"],
         }.items():
@@ -152,6 +153,15 @@ class HelperTests(HelperFixture):
                 result = self.helper(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.calls.read_text().splitlines(), expected)
+
+    def test_setup_rejects_bad_arguments(self):
+        for args in (("setup-net", "0"), ("setup-net", "201"), ("setup-net", "abc"),
+                     ("setup-net", "8;x"), ("setup-net", "-1"), ("setup-net", "8", "8"),
+                     ("setup-nfs", "8"), ("teardown", "8")):
+            with self.subTest(args):
+                result = self.helper(*args, TAP_POOL_SIZE="99")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.calls.read_text(), "")
 
 
 class InstallerTests(unittest.TestCase):

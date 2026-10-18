@@ -41,8 +41,10 @@ def load_winsize():
 # Waits (bounded) for a live resize: records the new size and that SIGWINCH fired.
 RESIZE_SCRIPT = (
     "trap 'echo winch > winch-out' WINCH; : > resize-ready; i=0; "
-    "while [ \"$(stty size)\" != '33 111' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; "
-    "stty size > resize-out; "
+    "while s=$(stty size); [ \"$s\" != '33 111' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; "
+    # Record the size the loop matched: run.sh's own forwarder may push the
+    # host terminal's size again right after.
+    "echo \"$s\" > resize-out; "
 )
 
 
@@ -79,6 +81,17 @@ TRICKY_ARGV = (
 )
 
 
+def helper_ready():
+    version = PRIV_DIR / "VERSION"
+    if not (version.is_file() and version.read_text().strip() == priv_stamp(VMM_DIR)):
+        return False
+    return subprocess.run(
+        ["sudo", "-n", "-l", str(PRIV_DIR / "vmm-priv")],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, timeout=10,
+    ).returncode == 0
+
+
 @unittest.skipUnless(
     os.environ.get("VMM_HOST_SMOKE") == "1",
     "opt in with VMM_HOST_SMOKE=1 on a configured Linux/KVM host",
@@ -99,12 +112,13 @@ class HostSmokeTests(unittest.TestCase):
                 "Rootfs is stale; rebuild it with: ./v2-vmm/build.sh (no arguments)"
             )
         if not Path("/run/copilot-wrapper-v2/nfs-ready").is_file():
+            raise RuntimeError("NFS not ready (once per boot): ./v2-vmm/doctor.sh --fix")
+        if not helper_ready() and subprocess.run(
+            ["sudo", "-n", "-v"], stdin=subprocess.DEVNULL, timeout=10
+        ).returncode != 0:
             raise RuntimeError(
-                "NFS not ready (once per boot): sudo ./v2-vmm/setup-net.sh && sudo ./v2-vmm/setup-nfs.sh"
+                "Run `sudo -v` first, or install the helper: sudo ./v2-vmm/install-privileged.sh"
             )
-        subprocess.run(
-            ["sudo", "-n", "-v"], check=True, stdin=subprocess.DEVNULL, timeout=10
-        )
         subprocess.run(
             ["ip", "link", "show", "fc-tap0"],
             check=True,
@@ -153,6 +167,7 @@ class HostSmokeTests(unittest.TestCase):
             *ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "../common/clipboard/clip-bridge.py",
+            "session-db.py",
             *PRIV_SOURCES,
         ))
         for name in ("rootfs.ext4", "rootfs.ext4.buildinfo", "vmlinux", "firecracker"):
@@ -324,14 +339,7 @@ class HostSmokeTests(unittest.TestCase):
         self.run_smoke(vcpus=2, harness="codex")
 
     def test_installed_helper_needs_no_password(self):
-        version = PRIV_DIR / "VERSION"
-        allowed = subprocess.run(
-            ["sudo", "-n", "-l", str(PRIV_DIR / "vmm-priv")],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=10,
-        ).returncode == 0
-        if not (allowed and version.is_file()
-                and version.read_text().strip() == priv_stamp(VMM_DIR)):
+        if not helper_ready():
             self.skipTest("passwordless helper not installed/current: sudo ./v2-vmm/install-privileged.sh")
         # Forget cached credentials: any password prompt now fails (no tty).
         subprocess.run(["sudo", "-k"], check=True, timeout=10)

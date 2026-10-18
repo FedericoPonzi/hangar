@@ -46,6 +46,7 @@ class LauncherFixture(unittest.TestCase):
             "stop.sh",
             "stamps.sh",
             "../common/clipboard/clip-bridge.py",
+            "session-db.py",
             *test_host_smoke.PRIV_SOURCES,
         ))
         stamp = test_host_smoke.rootfs_stamp(self.vm)

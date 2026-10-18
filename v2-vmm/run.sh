@@ -39,9 +39,8 @@ FC_BIN="${SCRIPT_DIR}/firecracker"
 [ -x "${FC_BIN}" ] || FC_BIN=$(command -v firecracker || echo "${SCRIPT_DIR}/firecracker")
 FC_TEMPLATE="${SCRIPT_DIR}/firecracker.config.template.json"
 
-# Network pool — MUST match setup-net.sh.
+# Network pool: every fc-tapN that setup-net.sh created is a VM slot.
 TAP_PREFIX=${TAP_PREFIX:-fc-tap}
-TAP_POOL_SIZE=${TAP_POOL_SIZE:-8}
 GATEWAY_IP=${GATEWAY_IP:-172.16.0.1}
 GUEST_CIDR=${GUEST_CIDR:-24}
 NFS_SERVER=${NFS_SERVER:-${GATEWAY_IP}}   # host bridge IP serves NFS
@@ -201,7 +200,7 @@ priv_hint() {
 # Without it, the same steps run from the repo copy of vmm-priv under plain sudo.
 if [ -n "${PRIV}" ]; then HELPER=${PRIV_HELPER}; else HELPER="${SCRIPT_DIR}/vmm-priv"; fi
 run_setup() {
-  if [ -n "${PRIV}" ]; then sudo -n "${HELPER}" "$1"; else sudo "${HELPER}" "$1"; fi
+  if [ -n "${PRIV}" ]; then sudo -n "${HELPER}" "$@"; else sudo "${HELPER}" "$@"; fi
 }
 
 # --- Single-command setup: auto-provision anything that's missing ----------
@@ -237,9 +236,9 @@ ensure_prereqs() {
   if ! ip link show "${TAP_PREFIX}0" >/dev/null 2>&1; then
     say "==> Host network not set up — running setup-net.sh (sudo)"
     if [ -n "${QUIET}" ]; then
-      run_setup setup-net >/dev/null || die "setup-net.sh failed (re-run without QUIET to see details)."
+      run_setup setup-net ${TAP_POOL_SIZE:+"${TAP_POOL_SIZE}"} >/dev/null || die "setup-net.sh failed (re-run without QUIET to see details)."
     else
-      run_setup setup-net || die "setup-net.sh failed."
+      run_setup setup-net ${TAP_POOL_SIZE:+"${TAP_POOL_SIZE}"} || die "setup-net.sh failed."
     fi
   fi
   # 4. NFS server (per host boot). Must come AFTER networking (its firewall rule
@@ -316,20 +315,24 @@ HOST_GID=$(id -g)
 # Each slot is guarded by a lock file; the lock is held (via an open fd) for the
 # whole VM lifetime and auto-released when this process exits.
 TAP_INDEX=""
-for i in $(seq 0 $(( TAP_POOL_SIZE - 1 ))); do
-  exec {fd}>"${LOCK_DIR}/${TAP_PREFIX}${i}.lock"
+SLOTS=0
+while [ "${SLOTS}" -lt 200 ] && ip link show "${TAP_PREFIX}${SLOTS}" >/dev/null 2>&1; do
+  exec {fd}>"${LOCK_DIR}/${TAP_PREFIX}${SLOTS}.lock"
   if flock -n "${fd}"; then
-    TAP_INDEX="${i}"
+    TAP_INDEX="${SLOTS}"
     break
   fi
   exec {fd}>&-
+  SLOTS=$(( SLOTS + 1 ))
 done
-[ -n "${TAP_INDEX}" ] || die "all ${TAP_POOL_SIZE} VM slots are busy. Wait for one to free up, or grow the pool: sudo TAP_POOL_SIZE=N ./setup-net.sh"
+[ "${SLOTS}" -gt 0 ] || [ -n "${TAP_INDEX}" ] \
+  || die "the VM network is not set up (no ${TAP_PREFIX}0). Run: ${SCRIPT_DIR}/doctor.sh --fix"
+[ -n "${TAP_INDEX}" ] || die "all ${SLOTS} VM slots are busy. Wait for one to free up, or allow more VMs at once
+       (each uses ${MEM_MIB} MiB of RAM): TAP_POOL_SIZE=$(( SLOTS * 2 )) ${SCRIPT_DIR}/doctor.sh --fix"
 
 TAP_DEV="${TAP_PREFIX}${TAP_INDEX}"
 GUEST_IP="172.16.0.$(( 10 + TAP_INDEX ))"
 GUEST_MAC=$(printf 'AA:FC:00:00:00:%02x' "$(( TAP_INDEX + 1 ))")
-ip link show "${TAP_DEV}" >/dev/null 2>&1 || die "tap '${TAP_DEV}' missing. Run: sudo ./setup-net.sh"
 
 # --- Export ONLY this project + the agent config, ONLY to this VM, over NFS --
 # vmm-priv bind-mounts both under a root-owned, slot-keyed staging dir (so the
@@ -420,11 +423,83 @@ cleanup() {
     kill "${CLIP_PID}" 2>/dev/null || true
     wait "${CLIP_PID}" 2>/dev/null || true
   fi
+  pdb_finish
   rm -rf "${RUN_DIR}"
   tmark cleaned-up
   timing_report
 }
 trap cleanup EXIT
+
+# --- Private copies of the agent's SQLite databases --------------------------
+# WAL SQLite coordinates writers through shared memory, which separate VM kernels
+# don't share over NFS: two VMs (or a VM and the host) writing one database get I/O
+# errors and corrupt it. So this VM gets its own snapshot of each database (vm-init
+# bind-mounts it over the real path) and session-db.py merges it back on exit, on
+# the host where locking works. A launch first merges copies left by dead runs
+# (owner.lock is free once their launcher AND Firecracker are gone).
+PDB_ROOT="${CONFIG_REAL}/.copilot-wrapper-v2"
+PDB_DIR=""
+PDB_READY=""
+pdb_merge_dir() {
+  local d=$1 db rc=0
+  for db in "${HARNESS_SQLITE[@]}"; do
+    [ -e "${d}/${db}" ] || continue
+    # Drop each merged copy so a retry never adds its rows twice.
+    if python3 "${SCRIPT_DIR}/session-db.py" merge "${CONFIG_REAL}/${db}" "${d}/${db}"; then
+      rm -f "${d}/${db}" "${d}/${db}-wal" "${d}/${db}-shm" "${d}/${db}.base.json"
+    else
+      rc=1
+    fi
+  done
+  return "${rc}"
+}
+pdb_recover() {
+  local d
+  for d in "${PDB_ROOT}"/run.*; do
+    [ -d "${d}" ] || continue
+    (
+      exec 7>"${d}/owner.lock"
+      flock -n 7 || exit 0
+      if pdb_merge_dir "${d}"; then
+        rm -rf "${d}"
+      else
+        echo "Warning: could not merge ${d} (from an earlier run) into ${CONFIG_REAL}; kept for the next launch." >&2
+      fi
+    ) || true
+  done
+}
+pdb_finish() {
+  [ -n "${PDB_DIR}" ] || return 0
+  if [ -n "${FC_PID:-}" ] && kill -0 "${FC_PID}" 2>/dev/null; then
+    echo "Warning: the VM is still running; its ${HARNESS} database copy is kept in ${PDB_DIR} and merged by a later launch." >&2
+    return 0
+  fi
+  if [ -z "${PDB_READY}" ] || pdb_merge_dir "${PDB_DIR}"; then
+    ( exec 7>"${PDB_ROOT}/lock"; flock 7; rm -rf "${PDB_DIR}" )
+  else
+    echo "Warning: this VM's ${HARNESS} session history was kept in ${PDB_DIR}; the next launch retries the merge." >&2
+  fi
+}
+if [ "${#HARNESS_SQLITE[@]}" -gt 0 ]; then
+  command -v python3 >/dev/null 2>&1 \
+    || die "python3 is required: it keeps ${HARNESS}'s session database safe when VMs run in parallel."
+  mkdir -p "${PDB_ROOT}" && chmod 700 "${PDB_ROOT}" || die "cannot create '${PDB_ROOT}'."
+  # The root lock orders creating a run dir (and taking its owner.lock) before any
+  # recovery can look at it.
+  exec {PDB_ROOT_FD}>"${PDB_ROOT}/lock"
+  flock "${PDB_ROOT_FD}"
+  pdb_recover
+  PDB_DIR=$(mktemp -d "${PDB_ROOT}/run.XXXXXX") || die "cannot create a run dir in '${PDB_ROOT}'."
+  # Held for the whole run, and inherited by Firecracker on purpose.
+  exec {PDB_FD}>"${PDB_DIR}/owner.lock"
+  flock -n "${PDB_FD}"
+  exec {PDB_ROOT_FD}>&-
+  for db in "${HARNESS_SQLITE[@]}"; do
+    python3 "${SCRIPT_DIR}/session-db.py" snapshot "${CONFIG_REAL}/${db}" "${PDB_DIR}/${db}" \
+      || die "cannot copy '${CONFIG_REAL}/${db}' for this VM. If it is corrupt, close every ${HARNESS} session, move it aside and rebuild it (see the v2-vmm README)."
+  done
+  PDB_READY=1
+fi
 
 # --- Per-instance scratch disk ---------------------------------------------
 # Every VM boots the SHARED rootfs.ext4 read-only (no per-run copy) and vm-init.sh
@@ -471,6 +546,7 @@ if [ -n "${CLIPBOARD}" ] && command -v python3 >/dev/null 2>&1; then
 fi
 [ -z "${CLIP_TOOL}" ] || printf '1\n' > "${META_SRC}/clipboard"
 [ -z "${VMM_TIMING}" ] || printf '1\n' > "${META_SRC}/timing"
+[ -z "${PDB_DIR}" ] || printf '%s\n' "${PDB_DIR#"${CONFIG_REAL}/"}" > "${META_SRC}/private_dir"
 # Command argv, NUL-terminated (args can't contain NUL, so this is lossless even
 # for newlines). Empty file => guest default command.
 : > "${META_SRC}/cmd"
@@ -537,7 +613,7 @@ tmark firecracker "${FC_START_US}"
 # owner wl-copy/xclip leave behind; the bridge exits on its own once we're gone.
 CLIP_PID=""
 if [ -n "${CLIP_TOOL}" ]; then
-  ( exec {fd}>&- 3<&-; cd "${RUN_DIR}" && exec setsid python3 "${CLIP_DIR}/clip-bridge.py" vsock.sock_1025 "$$" ) \
+  ( exec {fd}>&- 3<&-; [ -z "${PDB_FD:-}" ] || exec {PDB_FD}>&-; cd "${RUN_DIR}" && exec setsid python3 "${CLIP_DIR}/clip-bridge.py" vsock.sock_1025 "$$" ) \
     </dev/null >/dev/null 2>&1 &
   CLIP_PID=$!
 fi
@@ -546,7 +622,7 @@ fi
 WINSIZE_PID=""
 if command -v python3 >/dev/null 2>&1; then
   # Drop the slot lock and console fds so it can't outlive us holding them.
-  ( exec {fd}>&- 3<&-; cd "${RUN_DIR}" && exec python3 "${SCRIPT_DIR}/winsize.py" host vsock.sock 1024 "$$" ) \
+  ( exec {fd}>&- 3<&-; [ -z "${PDB_FD:-}" ] || exec {PDB_FD}>&-; cd "${RUN_DIR}" && exec python3 "${SCRIPT_DIR}/winsize.py" host vsock.sock 1024 "$$" ) \
     </dev/null >/dev/null 2>&1 &
   WINSIZE_PID=$!
 fi

@@ -9,14 +9,16 @@ HARNESSES="copilot claude gemini codex"
 #   HARNESS_CONFIG   state/auth directory, relative to HOME (persisted via the host)
 #   HARNESS_CMD      default command (array) when no command is given
 #   HARNESS_ENV      extra VAR=value for the command, pinning its state into HARNESS_CONFIG
+#   HARNESS_SQLITE   WAL SQLite files in HARNESS_CONFIG that each microVM gets a private
+#                    copy of (merged back on exit): VMs can't share one over NFS
 # Returns 1 for an unknown NAME.
 harness_load() {
   local home=$2
-  HARNESS_ENV=()
+  HARNESS_ENV=(); HARNESS_SQLITE=()
   case "$1" in
     copilot)
       HARNESS_PACKAGE=@github/copilot; HARNESS_CONFIG=.copilot
-      HARNESS_CMD=(copilot --banner) ;;
+      HARNESS_CMD=(copilot --banner); HARNESS_SQLITE=(session-store.db) ;;
     claude)
       # Without CLAUDE_CONFIG_DIR, Claude Code also keeps ~/.claude.json outside ~/.claude.
       HARNESS_PACKAGE=@anthropic-ai/claude-code; HARNESS_CONFIG=.claude

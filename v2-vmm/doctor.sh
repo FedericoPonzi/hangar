@@ -4,6 +4,7 @@
 #   ./doctor.sh         report; exits 1 if something needs your action first
 #   ./doctor.sh --fix   also fetch Firecracker + kernel, build the rootfs, install
 #                       the passwordless helper and start networking + NFS (sudo)
+#   TAP_POOL_SIZE=16 ./doctor.sh --fix   also allow up to 16 VMs at once
 #
 # ok | todo (--fix does it; run.sh does most on first launch) | warn (an optional
 # feature is off) | FAIL (only you can fix it).
@@ -35,6 +36,7 @@ PRIV_DIR=${VMM_PRIV_DIR:-/usr/local/libexec/copilot-wrapper-v2}
 PRIV_HELPER="${PRIV_DIR}/vmm-priv"
 
 have() { command -v "$1" >/dev/null 2>&1; }
+valid_pool_size() { [[ "${TAP_POOL_SIZE}" =~ ^[1-9][0-9]{0,2}$ ]] && [ "${TAP_POOL_SIZE}" -le 200 ]; }
 have_fc() { [ -x "${SCRIPT_DIR}/firecracker" ] || have firecracker; }
 rootfs_state() {
   [ -f "${ROOTFS}" ] || { echo missing; return; }
@@ -50,7 +52,16 @@ helper_state() {
   [ "$(cat "${PRIV_DIR}/VERSION" 2>/dev/null)" = "$(priv_stamp "${SCRIPT_DIR}")" ] || { echo stale; return; }
   if sudo -n -l "${PRIV_HELPER}" >/dev/null 2>&1; then echo current; else echo denied; fi
 }
-net_up() { ip link show "${TAP_PREFIX}0" >/dev/null 2>&1; }
+slot_count() {
+  local n=0
+  while [ "${n}" -lt 200 ] && ip link show "${TAP_PREFIX}${n}" >/dev/null 2>&1; do n=$((n + 1)); done
+  echo "${n}"
+}
+net_up() { [ "$(slot_count)" -gt 0 ]; }
+# Slots asked for with TAP_POOL_SIZE that don't exist yet (setup-net.sh only adds).
+pool_short() {
+  [ -n "${TAP_POOL_SIZE:-}" ] && [ "$(slot_count)" -lt "${TAP_POOL_SIZE}" ]
+}
 nfs_up() { [ -f "${STAGING_ROOT}/nfs-ready" ]; }
 
 line() { printf '%-5s %s\n' "$1" "$2"; [ -z "${3:-}" ] || printf '      -> %s\n' "$3"; }
@@ -108,13 +119,23 @@ report() {
   esac
 
   local hint="needed once per host boot: run.sh does it on launch, or ${HERE}/doctor.sh --fix"
-  if net_up; then ok "VM network"; else todo "VM network is not set up" "${hint}"; fi
+  local slots
+  slots=$(slot_count)
+  if [ -n "${TAP_POOL_SIZE:-}" ] && ! valid_pool_size; then
+    fail "TAP_POOL_SIZE='${TAP_POOL_SIZE}' is not a number from 1 to 200" "unset it or pick e.g. TAP_POOL_SIZE=16"
+  elif [ "${slots}" -eq 0 ]; then
+    todo "VM network is not set up" "${hint}"
+  elif pool_short; then
+    todo "VM network has ${slots} slots; TAP_POOL_SIZE asks for ${TAP_POOL_SIZE}" "TAP_POOL_SIZE=${TAP_POOL_SIZE} ${HERE}/doctor.sh --fix"
+  else
+    ok "VM network (${slots} slot$([ "${slots}" -eq 1 ] || echo s))"
+  fi
   if nfs_up; then ok "NFS server"; else todo "NFS server is not set up" "${hint}"; fi
 
   if have python3; then
     ok "python3"
   else
-    warn "python3 is missing" "live terminal resize and clipboard are off"
+    warn "python3 is missing" "Copilot won't start (its session history needs it); resize and clipboard are off"
   fi
   if have wl-copy || have xclip || have xsel; then
     ok "host clipboard tool"
@@ -126,9 +147,9 @@ report() {
 # Same split as run.sh: the installed helper if usable, else the repo copy under sudo.
 setup() {
   if [ "$(helper_state)" = current ]; then
-    sudo -n "${PRIV_HELPER}" "$1"
+    sudo -n "${PRIV_HELPER}" "$@"
   else
-    sudo "${SCRIPT_DIR}/vmm-priv" "$1"
+    sudo "${SCRIPT_DIR}/vmm-priv" "$@"
   fi
 }
 step() { echo "==> $1"; shift; "$@" || echo "    failed; see above"; }
@@ -136,7 +157,7 @@ fix() {
   { have_fc && [ -f "${KERNEL}" ]; } || step "Fetching Firecracker + guest kernel" "${SCRIPT_DIR}/install-firecracker.sh"
   [ "$(rootfs_state)" = current ] || step "Building rootfs.ext4 (a few minutes)" "${SCRIPT_DIR}/build.sh"
   [ "$(helper_state)" = current ] || step "Installing the passwordless helper (sudo)" sudo "${SCRIPT_DIR}/install-privileged.sh"
-  net_up || step "Setting up the VM network (sudo)" setup setup-net
+  { net_up && ! pool_short; } || step "Setting up the VM network (sudo)" setup setup-net ${TAP_POOL_SIZE:+"${TAP_POOL_SIZE}"}
   nfs_up || step "Starting the NFS server (sudo)" setup setup-nfs
 }
 

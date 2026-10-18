@@ -118,6 +118,20 @@ Credentials and Copilot state (sessions for `/resume`, history, settings) live i
 like the project. Changes are saved as they happen, even if the VM is killed,
 and concurrent VMs share it like containers sharing a bind mount.
 
+One exception: Copilot's session history database (`session-store.db`, WAL SQLite)
+can't be shared over NFS — separate VM kernels have no shared memory for its locks,
+and concurrent writers get I/O errors and corrupt it. So each VM gets a private copy
+(in `.copilot-wrapper-v2/` inside the config dir, bind-mounted over the real path)
+and `session-db.py` merges that VM's new sessions back on exit. Sessions from other
+running VMs show up once they exit. If a VM or the host dies first, the next
+launch merges the leftover copy. Each running VM's copy uses as much disk as the
+database (needs `python3` on the host). Don't run Docker v1 or a host Copilot on
+the same config dir while VMs are running.
+
+If `session-store.db` is already corrupt (e.g. from v1 and v2 writing it at once),
+close every Copilot session, move `session-store.db*` aside, start Copilot and run
+`/chronicle reindex` to rebuild it from `session-state/`.
+
 **Everyday use:**
 
 ```bash
@@ -161,7 +175,7 @@ alias copilot-vm='/abs/path/to/copilot-wrapper/v2-vmm/run.sh'
 | `HOST_COPILOT_DIR` | `~/dev/copilot_config` | Older name for `AGENT_CONFIG_DIR`, Copilot only. |
 | `VCPUS` / `MEM_MIB` | `2` / `2048` | Guest CPU / memory. |
 | `SCRATCH_MB` | `8192` | Guest-writable space on top of the read-only rootfs (sparse; discarded on exit). |
-| `TAP_POOL_SIZE` | `8` | Max concurrent VMs (must match `setup-net.sh`). |
+| `TAP_POOL_SIZE` | `8` | How many VMs can run at once. Set when the network is created; to raise it later run `TAP_POOL_SIZE=16 ./doctor.sh --fix`. A launch past the limit fails with "all N VM slots are busy". |
 | `QUIET` | `1` | Hide kernel/Firecracker boot spam (`QUIET=0` for verbose). |
 | `CLIPBOARD` | `1` | Set to `0` to stop the VM from copying to the host clipboard. |
 | `AUTO_TEARDOWN` | off | Tear down networking + NFS when the last VM exits, instead of leaving them up. |
@@ -206,7 +220,7 @@ is redirected to a temporary file. No real VM, Docker, sudo, or NFS setup is
 used. They cover exit statuses, quiet/verbose logs, cleanup, lossless guest argv,
 NFS exports of the project and agent config, the passwordless helper and its
 installer, provisioning locks and atomic builds, resize and clipboard forwarding,
-console draining, `/etc/hosts`, harness selection, launch timing and `doctor.sh`.
+console draining, `/etc/hosts`, harness selection, launch timing, VM slots and `doctor.sh`.
 The real-host tests are skipped unless explicitly enabled.
 
 ### Opt-in Linux/KVM smoke tests
@@ -220,9 +234,9 @@ Exit other v2 sessions and do not launch new ones during these tests, especially
 sessions using `AUTO_TEARDOWN=1`. From the **repository root**:
 
 ```bash
-sudo -v
+sudo -v   # not needed when the helper (install-privileged.sh) is installed and current
 VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
-  python3 -m unittest discover -s v2-vmm/tests -p 'test_host_smoke.py' -v
+  python3 -m unittest discover -s v2-vmm/tests -p 'test_host_*.py' -v
 ```
 
 Expected: all tests pass (the passwordless one is skipped unless
@@ -239,6 +253,10 @@ CLIs are installed); the last uses an invalid zero-vCPU
 configuration and checks that the launcher reports VMM failure and returns
 nonzero. With the helper installed, one more forgets cached sudo credentials
 (`sudo -k`) and boots without a terminal, so any password prompt would fail it.
+`test_host_concurrency.py` runs one VM, two VMs, then one VM plus a host process
+writing the same config at once: sessions in `session-store.db` and a locked JSON
+counter. It prints per-writer counts and fails on lost, stale or corrupt writes,
+and checks that a SIGKILLed VM's sessions are merged by the next launch.
 If a rootfs source (`ROOTFS_SOURCES` in `stamps.sh`) changed since your last
 build, the tests stop with a stale-rootfs error. After a host reboot or an
 update, rerun `./v2-vmm/doctor.sh --fix`.

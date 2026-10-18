@@ -39,6 +39,7 @@ vlog() { [ -n "${QUIET}" ] && return 0; log "$@"; }
 # VMM_TIMING: `mark PHASE` records the guest uptime; write_timings DEV stores the
 # marks after the exit-status sector of the status drive for run.sh to report.
 TIMING=""
+PRIVATE_DIR=""
 TIMINGS=""
 UPTIME_FILE=/proc/uptime
 mark() {
@@ -134,6 +135,7 @@ if mount -o ro /dev/vdb /run/vm-meta 2>/dev/null; then
   [ -s /run/vm-meta/term_cols ]      && TERM_COLS=$(head -n1 /run/vm-meta/term_cols)
   [ -s /run/vm-meta/clipboard ]      && CLIPBOARD=$(head -n1 /run/vm-meta/clipboard)
   [ -s /run/vm-meta/timing ]         && TIMING=$(head -n1 /run/vm-meta/timing)
+  [ -s /run/vm-meta/private_dir ]    && PRIVATE_DIR=$(head -n1 /run/vm-meta/private_dir)
   if [ -f /run/vm-meta/cmd ]; then
     while IFS= read -r -d '' arg; do ARGV+=("$arg"); done < /run/vm-meta/cmd
   fi
@@ -250,6 +252,39 @@ nfs_mount() {
   done
   return 1
 }
+# The agent's SQLite databases can't be shared with other VMs over NFS (WAL needs
+# shared memory), so run.sh made this VM a private copy of each: bind it (and its
+# -wal/-shm) over the real path. run.sh merges the copy back when the VM exits.
+# bind_private_dbs MNT PRIVATE_DIR FILE...; empty PRIVATE_DIR = nothing to do.
+BOUND_DBS=()
+bind_private_dbs() {
+  local mnt=$1 dir=$2 f s
+  shift 2
+  [ -n "${dir}" ] || return 0
+  if ! [[ "${dir}" =~ ^\.copilot-wrapper-v2/run\.[A-Za-z0-9]+$ ]] || [ ! -d "${mnt}/${dir}" ]; then
+    log "ERROR: bad private database dir from the host: '${dir}'"
+    return 1
+  fi
+  for f in "$@"; do
+    for s in "" -wal -shm; do
+      # Bind targets must exist; >> creates them without touching any content.
+      if ! { : >> "${mnt}/${dir}/${f}${s}" && : >> "${mnt}/${f}${s}" \
+             && mount --bind "${mnt}/${dir}/${f}${s}" "${mnt}/${f}${s}"; }; then
+        log "ERROR: could not give this VM its private copy of ${f}${s}"
+        return 1
+      fi
+      BOUND_DBS=("${mnt}/${f}${s}" "${BOUND_DBS[@]}")
+    done
+  done
+}
+unbind_private_dbs() {
+  local b
+  for b in "${BOUND_DBS[@]}"; do
+    umount "${b}" 2>/dev/null || umount -l "${b}" 2>/dev/null
+  done
+  BOUND_DBS=()
+}
+
 if nfs_mount "${PROJECT_EXPORT}" "${WORKDIR}"; then
   mark nfs-project
   vlog "project live-mounted over NFSv${mounted}: ${NFS_SRC} -> ${WORKDIR}"
@@ -257,6 +292,7 @@ if nfs_mount "${PROJECT_EXPORT}" "${WORKDIR}"; then
   if nfs_mount "${CONFIG_EXPORT}" "${CONFIG_MNT}"; then
     mark nfs-config
     vlog "${HARNESS} config live-mounted: ${NFS_SERVER}:${CONFIG_EXPORT} -> ${CONFIG_MNT}"
+    bind_private_dbs "${CONFIG_MNT}" "${PRIVATE_DIR}" "${HARNESS_SQLITE[@]}" || RESCUE=1
   else
     RESCUE=1
     log "ERROR: could not live-mount the ${HARNESS} config over NFS (${NFS_SERVER}:${CONFIG_EXPORT})."
@@ -358,6 +394,7 @@ printf '%s\n' "${CMD_RC}" | dd of=/dev/vdc conv=fsync status=none 2>/dev/null \
 cd /
 sync
 umount "${WORKDIR}"           2>/dev/null || umount -l "${WORKDIR}" 2>/dev/null
+unbind_private_dbs
 umount "${CONFIG_MNT}"        2>/dev/null || umount -l "${CONFIG_MNT}" 2>/dev/null
 umount /run/vm-meta           2>/dev/null
 sync
