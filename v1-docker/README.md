@@ -16,8 +16,8 @@ project bind-mounted. Commands below run from `v1-docker/`.
 ./run.sh ~/my-project                             # start Copilot in that project
 ```
 
-Usage, project path, config dir, extra packages, clipboard and versions work as
-described in the [main README](../README.md).
+Usage, project path, worktrees, the git check, config dir, extra packages, clipboard
+and versions work as described in the [main README](../README.md).
 
 ## Settings
 

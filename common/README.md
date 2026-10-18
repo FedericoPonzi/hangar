@@ -21,6 +21,18 @@ the default command and any env needed to keep state in that directory. To add a
 harness, add a case there and its npm package to `v1-docker/Dockerfile` and
 `v2-vmm/Dockerfile`.
 
+## Project mounts, worktrees and the git check
+
+[`project.sh`](project.sh) (sourced by both `run.sh`) creates and cleans up `-w`
+worktrees and runs [`git-guard.py`](git-guard.py), which snapshots `.git` config
+and hooks at launch and reports changes at exit. `sandbox_path_ok` in
+`harness.sh` refuses project paths that would shadow the sandbox's own dirs.
+Their tests:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s common/tests -v
+```
+
 ## Docker Engine on Ubuntu
 
 Both runtime implementations use Docker to build their images. If Docker is not

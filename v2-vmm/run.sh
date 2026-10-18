@@ -5,6 +5,7 @@
 #   ./run.sh ~/my-project          # specific project dir
 #   ./run.sh ~/my-project copilot suggest "..."   # custom command
 #   ./run.sh ~/my-project bash     # drop into a shell in the VM
+#   ./run.sh -w feat ~/my-repo     # in a git worktree of branch feat
 #
 # First-time auth:
 #   ./run.sh ~/my-project copilot auth login --device
@@ -140,10 +141,15 @@ STAGING_ROOT=${STAGING_ROOT:-/run/copilot-wrapper-v2}
 # auto-setup would wrongly think NFS is still ready after a reboot.
 NFS_READY_MARKER="${STAGING_ROOT}/nfs-ready"
 
+BRANCH=""
+if [ "${1:-}" = -w ]; then
+  [ "$#" -ge 2 ] || { echo "Error: -w needs a branch name." >&2; exit 1; }
+  BRANCH=$2
+  shift 2
+fi
 HOST_WORKDIR=${1:-$(pwd)}
 shift 1 2>/dev/null || true
 HOST_WORKDIR=$(cd "${HOST_WORKDIR}" && pwd)
-PROJECT_NAME=$(basename "${HOST_WORKDIR}")
 
 # Per-run scratch dir (unique per invocation so concurrent runs don't collide).
 RUN_BASE="${SCRIPT_DIR}/run"
@@ -306,6 +312,10 @@ if [ ! -r "${WORK_REAL}" ] || [ ! -x "${WORK_REAL}" ]; then
   die "project '${WORK_REAL}' must be readable and traversable by your user ($(id -un)).
        NFS squashes the VM's root to your UID/GID, so it can't enter a dir you can't."
 fi
+# shellcheck source=../common/project.sh
+source "${SCRIPT_DIR}/../common/project.sh"
+project_setup "${WORK_REAL}" "${BRANCH}" || exit 1
+WORK_REAL=${PROJECT_MOUNT}
 mkdir -p "${CONFIG_DIR}" || die "cannot create the ${HARNESS} config dir '${CONFIG_DIR}'."
 CONFIG_REAL=$(realpath "${CONFIG_DIR}")
 HOST_UID=$(id -u)
@@ -424,6 +434,13 @@ cleanup() {
     wait "${CLIP_PID}" 2>/dev/null || true
   fi
   pdb_finish
+  # Only once the VM is gone: it could still be changing the repo.
+  if [ -z "${FC_PID:-}" ] || ! kill -0 "${FC_PID}" 2>/dev/null; then
+    project_finish
+  elif [ -n "${GIT_GUARD_STATE}" ]; then
+    echo "Warning: the VM is still running; .git changes in ${WORK_REAL} were not checked." >&2
+    rm -rf "${GIT_GUARD_STATE}"
+  fi
   rm -rf "${RUN_DIR}"
   tmark cleaned-up
   timing_report
@@ -513,7 +530,8 @@ mkfs.ext4 -F -q -O ^has_journal "${SCRATCH_DISK}"
 # --- Metadata disk: project name + network + NFS + command -----------------
 # Each value is a raw file (read with `cat` in the guest, never sourced).
 META_SRC=$(mktemp -d "${RUN_DIR}/meta-src.XXXXXX")
-printf '%s\n' "${PROJECT_NAME}"            > "${META_SRC}/project_name"
+printf '%s\n' "${WORK_REAL}"               > "${META_SRC}/project_path"
+printf '%s\n' "${AGENT_CWD}"               > "${META_SRC}/workdir"
 printf '%s\n' "${HARNESS}"                 > "${META_SRC}/harness"
 printf '%s\n' "${COPILOT_DNS}"             > "${META_SRC}/dns"
 printf '%s\n' "${TERM:-xterm-256color}"    > "${META_SRC}/term"
@@ -593,6 +611,7 @@ say "==> Booting microVM (${VCPUS} vCPU, ${MEM_MIB} MiB). Exit the guest (or let
 say "    command finish) to return — the VM reboots and Firecracker exits cleanly."
 say "    If a guest ever WEDGES and the console won't respond, from ANOTHER terminal run:"
 say "        ${SCRIPT_DIR}/stop.sh ${TAP_INDEX}"
+git_guard_start "${WORK_REAL}"
 exec 3<&0
 # When QUIET, Firecracker's logger writes to ${FC_LOG} and its stderr to ${FC_ERR}
 # (separate files: the logger doesn't open in append mode, so sharing one file could

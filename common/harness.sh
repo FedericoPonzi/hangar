@@ -1,5 +1,6 @@
-# Agent CLIs ("harnesses") the wrappers can run. Sourced by v2-vmm/run.sh on the
-# host and by vm-init in the guest, so both sides agree on each harness's layout.
+# Agent CLIs ("harnesses") the wrappers can run, and the sandbox path check.
+# Sourced by both run.sh scripts on the host and by vm-init in the guest, so both
+# sides agree.
 
 # shellcheck disable=SC2034  # consumed by the sourcing script
 HARNESSES="copilot claude gemini codex"
@@ -30,5 +31,22 @@ harness_load() {
       HARNESS_PACKAGE=@openai/codex; HARNESS_CONFIG=.codex
       HARNESS_CMD=(codex); HARNESS_ENV=("CODEX_HOME=${home}/.codex") ;;
     *) return 1 ;;
+  esac
+}
+
+# sandbox_path_ok PATH: PATH can be mounted at the same path inside the sandbox, so
+# git's absolute worktree paths work on both sides. It must be absolute and
+# canonical, and must not cover the sandbox's system dirs or the agent's home.
+sandbox_path_ok() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    *[[:cntrl:]]* | *:* | */./* | */../* | */. | */.. | *//* | */) return 1 ;;
+    /proc | /proc/* | /sys | /sys/* | /dev | /dev/* | /run | /run/* | /etc | /etc/* | \
+    /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | /lib | /lib/* | /lib32 | /lib32/* | \
+    /lib64 | /lib64/* | /libx32 | /libx32/* | /boot | /boot/* | /var | /var/* | \
+    /root | /root/* | /home | /home/appuser | /home/appuser/* | /tmp) return 1 ;;
   esac
 }

@@ -38,8 +38,8 @@ After a host reboot, the network and NFS exports are gone; `run.sh` (or
 ./run.sh ~/my-project                               # start Copilot in that project
 ```
 
-Usage, project path, config dir, extra packages, clipboard and versions work as
-described in the [main README](../README.md).
+Usage, project path, worktrees, the git check, config dir, extra packages, clipboard
+and versions work as described in the [main README](../README.md).
 
 - Agents that need a browser callback on `localhost` may need their device-code
   or paste-the-code login.
@@ -99,7 +99,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
 
 The second boots real VMs on your host, using temporary projects and configs, to
 check boot and exit status, the NFS mounts, argument passing, terminal resize,
-clipboard, `host.docker.internal`, another agent, password-free launches, and
+clipboard, `host.docker.internal`, another agent, password-free launches, a `-w`
+worktree at its host path, and
 several VMs (and the host) sharing one config without losing history. Run
 `./v2-vmm/doctor.sh --fix` first and don't start other VMs meanwhile:
 

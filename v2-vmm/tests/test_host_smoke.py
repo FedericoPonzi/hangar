@@ -23,6 +23,9 @@ ROOTFS_SOURCES = (
 )
 
 
+HOST_COMMON_SOURCES = ("../common/project.sh", "../common/git-guard.py")
+
+
 def copy_sources(dest_vm, names):
     """Copy v2-vmm-relative files into a fixture launcher dir, keeping layout."""
     for name in names:
@@ -145,12 +148,22 @@ class HostSmokeTests(unittest.TestCase):
             time.sleep(0.2)
 
     def run_smoke(self, vcpus, guest_status=0, resize=False, harness="copilot", no_tty=False,
-                  timing=False):
+                  timing=False, worktree=False):
         root = Path(tempfile.mkdtemp(prefix="vmm-host-smoke-"))
         vm = root / "vm"
         vm.mkdir()
         project = root / "project"
         project.mkdir()
+        options = []
+        # Where the agent starts, and so where the guest script writes its outputs.
+        out = project
+        if worktree:
+            git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                           GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+            for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "i"]):
+                subprocess.run(["git", "-C", str(project), *args], env=git_env, check=True)
+            options = ["-w", "feat"]
+            out = project / ".worktrees" / "feat"
         config = root / "config"
         config.mkdir()
         (config / "smoke-delete").write_text("logout me\n")
@@ -167,6 +180,7 @@ class HostSmokeTests(unittest.TestCase):
             *ROOTFS_SOURCES,
             "firecracker.config.template.json",
             "../common/clipboard/clip-bridge.py",
+            *HOST_COMMON_SOURCES,
             "session-db.py",
             *PRIV_SOURCES,
         ))
@@ -206,11 +220,14 @@ class HostSmokeTests(unittest.TestCase):
                     [
                         "bash",
                         str(vm / "run.sh"),
+                        *options,
                         str(project),
                         "bash",
                         "-c",
                         (RESIZE_SCRIPT if resize else "")
                         + "printf 'mounted\\n' > smoke-ok; "
+                        "pwd > cwd-out; "
+                        "git rev-parse --abbrev-ref HEAD > branch-out 2>&1; "
                         "stat -f -c %T / > root-fstype; "
                         "echo rw > /var/tmp/root-write && cat /var/tmp/root-write > root-write; "
                         f"printf 'state\\n' > \"$HOME/.{harness}/smoke-state\"; "
@@ -236,7 +253,7 @@ class HostSmokeTests(unittest.TestCase):
                     try:
                         try:
                             if resize:
-                                self.push_resize(vm, project)
+                                self.push_resize(vm, out)
                             process.wait(timeout=180)
                         except subprocess.TimeoutExpired:
                             # stop.sh sees only this fixture's VMM PID files.
@@ -273,16 +290,20 @@ class HostSmokeTests(unittest.TestCase):
                 self.assertRegex(
                     output, r"Firecracker exited with status [1-9][0-9]*", output
                 )
-                self.assertFalse((project / "smoke-ok").exists(), output)
+                self.assertFalse((out / "smoke-ok").exists(), output)
             else:
                 self.assertEqual(process.returncode, guest_status, output)
                 self.assertNotIn("Running Firecracker", stdout_path.read_text())
                 # The last console output must survive the guest reset.
                 self.assertIn(CONSOLE_TAIL, stdout_path.read_text())
-                self.assertEqual((project / "smoke-ok").read_text(), "mounted\n")
+                self.assertEqual((out / "smoke-ok").read_text(), "mounted\n")
+                # Same path as on the host, so git worktree links resolve inside the VM.
+                self.assertEqual((out / "cwd-out").read_text(), f"{os.path.realpath(out)}\n")
+                if worktree:
+                    self.assertEqual((out / "branch-out").read_text(), "feat\n")
                 # Writable root = overlay on the scratch disk; the shared image is untouched.
-                self.assertEqual((project / "root-fstype").read_text(), "overlayfs\n")
-                self.assertEqual((project / "root-write").read_text(), "rw\n")
+                self.assertEqual((out / "root-fstype").read_text(), "overlayfs\n")
+                self.assertEqual((out / "root-write").read_text(), "rw\n")
                 rootfs_after = (VMM_DIR / "rootfs.ext4").stat()
                 self.assertEqual(
                     (rootfs_after.st_ino, rootfs_after.st_mtime_ns),
@@ -291,18 +312,18 @@ class HostSmokeTests(unittest.TestCase):
                 self.assertEqual((config / "smoke-state").read_text(), "state\n")
                 self.assertFalse((config / "smoke-delete").exists())
                 # Live-mounted, not a copy that's merged back on exit.
-                self.assertEqual((project / "config-fstype").read_text(), "nfs\n")
-                self.assertEqual((project / "agents-out").read_text().strip(), "4")
-                self.assertEqual((project / "host-alias").read_text(), "172.16.0.1\n")
+                self.assertEqual((out / "config-fstype").read_text(), "nfs\n")
+                self.assertEqual((out / "agents-out").read_text().strip(), "4")
+                self.assertEqual((out / "host-alias").read_text(), "172.16.0.1\n")
                 deadline = time.monotonic() + 10
                 while not (project / "clip-out").exists() and time.monotonic() < deadline:
                     time.sleep(0.1)
                 self.assertEqual((project / "clip-out").read_text(), "clip ✓")
                 expected = b"".join(arg.encode() + b"\0" for arg in TRICKY_ARGV)
-                self.assertEqual((project / "argv-out").read_bytes(), expected)
+                self.assertEqual((out / "argv-out").read_bytes(), expected)
                 if resize:
-                    self.assertEqual((project / "resize-out").read_text(), "33 111\n")
-                    self.assertEqual((project / "winch-out").read_text(), "winch\n")
+                    self.assertEqual((out / "resize-out").read_text(), "33 111\n")
+                    self.assertEqual((out / "winch-out").read_text(), "winch\n")
             if timing:
                 report = [l for l in stderr_path.read_text().splitlines() if l.startswith("[timing]")]
                 phases = [l.split()[-1] for l in report]
@@ -344,6 +365,9 @@ class HostSmokeTests(unittest.TestCase):
         # Forget cached credentials: any password prompt now fails (no tty).
         subprocess.run(["sudo", "-k"], check=True, timeout=10)
         self.run_smoke(vcpus=2, no_tty=True)
+
+    def test_worktree_runs_at_the_host_path(self):
+        self.run_smoke(vcpus=2, worktree=True)
 
     def test_invalid_vmm_configuration(self):
         self.run_smoke(vcpus=0)

@@ -12,10 +12,30 @@ import termios
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 from test_exit_status import VMM_DIR, LauncherFixture
+import test_host_smoke
 
 AGENT = VMM_DIR / "winsize.py"
+
+
+class SmokeResizeHelperTests(unittest.TestCase):
+    def test_resize_waits_for_output_in_the_supplied_project(self):
+        with tempfile.TemporaryDirectory() as root:
+            vm = Path(root) / "vm"
+            project = Path(root) / "project" / ".worktrees" / "feat"
+            project.mkdir(parents=True)
+            (project / "resize-ready").touch()
+            sock = vm / "run" / "run.test" / "vsock.sock"
+            sock.parent.mkdir(parents=True)
+            sock.touch()
+            winsize = Mock()
+            winsize.send_size.side_effect = lambda *args: (project / "resize-out").touch()
+            with patch.object(test_host_smoke, "load_winsize", return_value=winsize), \
+                    patch.object(test_host_smoke.time, "sleep"):
+                test_host_smoke.HostSmokeTests().push_resize(vm, project)
+            winsize.send_size.assert_called_once_with(str(sock), 1024, (33, 111))
 
 
 def set_size(fd, rows, cols):

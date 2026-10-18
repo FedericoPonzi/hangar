@@ -101,7 +101,8 @@ mark init
 # 2. Metadata disk (vdb, ephemeral, regenerated every run) ------------------
 # Values are stored as raw file contents (never sourced) so unusual host
 # directory names cannot inject commands into PID1.
-PROJECT_NAME="project"
+PROJECT_PATH=""
+AGENT_WORKDIR=""
 COPILOT_DNS="${DEFAULT_DNS}"
 GUEST_TERM="xterm-256color"
 INSTANCE_ID="0"
@@ -118,7 +119,8 @@ declare -a ARGV=()
 
 mkdir -p /run/vm-meta
 if mount -o ro /dev/vdb /run/vm-meta 2>/dev/null; then
-  [ -s /run/vm-meta/project_name ]   && PROJECT_NAME=$(head -n1 /run/vm-meta/project_name)
+  [ -s /run/vm-meta/project_path ]   && PROJECT_PATH=$(head -n1 /run/vm-meta/project_path)
+  [ -s /run/vm-meta/workdir ]        && AGENT_WORKDIR=$(head -n1 /run/vm-meta/workdir)
   [ -s /run/vm-meta/harness ]        && HARNESS=$(head -n1 /run/vm-meta/harness)
   [ -s /run/vm-meta/dns ]            && COPILOT_DNS=$(head -n1 /run/vm-meta/dns)
   [ -s /run/vm-meta/term ]           && GUEST_TERM=$(head -n1 /run/vm-meta/term)
@@ -142,7 +144,6 @@ if mount -o ro /dev/vdb /run/vm-meta 2>/dev/null; then
 else
   log "WARNING: no metadata disk (/dev/vdb); using defaults"
 fi
-[ -n "${PROJECT_NAME}" ] || PROJECT_NAME="project"
 [ -n "${COPILOT_DNS}" ]  || COPILOT_DNS="${DEFAULT_DNS}"
 # shellcheck source=../common/harness.sh
 . /usr/local/lib/copilot-wrapper/harness.sh
@@ -179,7 +180,21 @@ fi
 chown -R "${HOST_UID}:${HOST_GID}" /home/appuser 2>/dev/null
 mark user
 
-WORKDIR="/work/${PROJECT_NAME}"
+# guest_dirs PROJECT WORKDIR: the project mounts at its host path (so git's
+# absolute worktree paths resolve); the agent starts in WORKDIR if it is inside
+# the project. Sets PROJECT_DIR and AGENT_CWD; fails if PROJECT can't be used.
+guest_dirs() {
+  sandbox_path_ok "$1" || return 1
+  PROJECT_DIR=$1
+  AGENT_CWD=$1
+  if sandbox_path_ok "$2" && { [ "$2" = "$1" ] || [[ "$2" == "$1"/* ]]; }; then
+    AGENT_CWD=$2
+  fi
+}
+PROJECT_DIR=""
+AGENT_CWD=""
+PATH_OK=1
+guest_dirs "${PROJECT_PATH}" "${AGENT_WORKDIR}" || PATH_OK=""
 
 # 3. Networking -------------------------------------------------------------
 # write_etc_hosts FILE GATEWAY HOSTNAME. host.docker.internal reaches host services,
@@ -215,7 +230,6 @@ mark network
 # host uid 1000. Hard mount so a transient host hiccup never silently drops
 # writes to your code.
 echo Y > /sys/module/nfs/parameters/nfs4_disable_idmapping 2>/dev/null
-mkdir -p "${WORKDIR}"
 # mount.nfs resolves the transport via getprotobyname("tcp"), which reads
 # /etc/protocols. If that file is missing the mount fails with
 # "Failed to find 'tcp' protocol". netbase ships the full file; this is a
@@ -285,9 +299,12 @@ unbind_private_dbs() {
   BOUND_DBS=()
 }
 
-if nfs_mount "${PROJECT_EXPORT}" "${WORKDIR}"; then
+if [ -z "${PATH_OK}" ]; then
+  RESCUE=1
+  log "ERROR: unusable project path '${PROJECT_PATH}' (system dir or the agent's home)."
+elif nfs_mount "${PROJECT_EXPORT}" "${PROJECT_DIR}"; then
   mark nfs-project
-  vlog "project live-mounted over NFSv${mounted}: ${NFS_SRC} -> ${WORKDIR}"
+  vlog "project live-mounted over NFSv${mounted}: ${NFS_SRC} -> ${PROJECT_DIR}"
   # Never run the agent against a throwaway config: its logins/sessions would vanish.
   if nfs_mount "${CONFIG_EXPORT}" "${CONFIG_MNT}"; then
     mark nfs-config
@@ -335,7 +352,7 @@ if [ -n "${RESCUE}" ]; then
     echo
   } >"${CONSOLE}" 2>/dev/null
 else
-  RUN_DIR_GUEST="${WORKDIR}"
+  RUN_DIR_GUEST="${AGENT_CWD}"
 fi
 
 vlog "starting: ${ARGV[*]}  (cwd ${RUN_DIR_GUEST})"
@@ -393,7 +410,7 @@ printf '%s\n' "${CMD_RC}" | dd of=/dev/vdc conv=fsync status=none 2>/dev/null \
   || log "WARNING: could not record the command's exit status"
 cd /
 sync
-umount "${WORKDIR}"           2>/dev/null || umount -l "${WORKDIR}" 2>/dev/null
+[ -z "${PROJECT_DIR}" ] || umount "${PROJECT_DIR}" 2>/dev/null || umount -l "${PROJECT_DIR}" 2>/dev/null
 unbind_private_dbs
 umount "${CONFIG_MNT}"        2>/dev/null || umount -l "${CONFIG_MNT}" 2>/dev/null
 umount /run/vm-meta           2>/dev/null

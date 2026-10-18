@@ -11,13 +11,26 @@ Pick the agent with `HARNESS` (`copilot`, `claude`, `gemini`, `codex`), e.g.
 
 There are two ways to run it. The following is the same for both wrappers.
 
-- **Usage:** `run.sh [PROJECT] [COMMAND...]`. No path means the current directory;
+- **Usage:** `run.sh [-w BRANCH] [PROJECT] [COMMAND...]`. No path means the current directory;
   anything after the path replaces the default `copilot --banner`, passed through
   exactly (e.g. `run.sh ~/my-project bash`). Log in the first time, e.g.
   `run.sh ~/my-project copilot auth login --device`; for the other agents log in
   inside them.
-- **Your project** is at `/work/<project-name>` inside the sandbox, and files you
-  create keep your user's ownership.
+- **Your project** is at the same path inside the sandbox as on your host, so
+  git worktrees work on both sides. Files you create keep your user's ownership.
+  System dirs (`/etc`, `/usr`, `/home`, ...) can't be mounted. Sessions recorded
+  before this change are listed under their old `/work/<project-name>` path.
+- **Worktrees:** `run.sh -w BRANCH ~/repo` creates (or reuses) a git worktree at
+  `~/repo/.worktrees/BRANCH` (git-ignored via `.git/info/exclude`), mounts the repo
+  and starts the agent there. The branch is created from `HEAD` if it doesn't exist.
+  With `WORKTREE_CLEANUP=1` the worktree and branch are removed on exit, but only
+  if it's still on that branch, has no uncommitted changes, is merged into `HEAD`
+  and the git check below found `.git` unchanged.
+- **Git check:** the agent can write to `.git`, so on exit the wrapper compares
+  each repository's config, hooks (also of worktrees and submodules) and any new
+  `.git` dirs in the project against launch, and prints a WARNING with a diff if they changed (a planted hook
+  would run on your host next time you use git). It only runs at exit, and doesn't
+  cover tracked files such as a husky hooks dir. `GIT_GUARD=0` turns it off.
 - **Agent config:** logins, settings and history live in `~/dev/<agent>_config/` on
   the host (e.g. `~/dev/copilot_config`, shown as `~/.copilot` in the sandbox).
   Change it with `AGENT_CONFIG_DIR`.

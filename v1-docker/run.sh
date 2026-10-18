@@ -3,8 +3,15 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IMAGE=fponzi-copilot
-HOST_WORKDIR=${1:-$(pwd)}
-
+# run.sh [-w BRANCH] [PROJECT] [COMMAND...]
+BRANCH=""
+if [ "${1:-}" = -w ]; then
+  [ "$#" -ge 2 ] || { echo "Error: -w needs a branch name." >&2; exit 1; }
+  BRANCH=$2
+  shift 2
+fi
+HOST_WORKDIR=$(realpath -e "${1:-.}") || exit 1
+[ -d "${HOST_WORKDIR}" ] || { echo "Error: '${HOST_WORKDIR}' is not a directory." >&2; exit 1; }
 shift 1 || true
 
 # Which agent CLI to run (see common/harness.sh); all are in the image.
@@ -21,7 +28,11 @@ else
   AGENT_CONFIG_DIR=${AGENT_CONFIG_DIR:-"${HOME}/dev/${HARNESS}_config"}
 fi
 [ "$#" -gt 0 ] || set -- "${HARNESS_CMD[@]}"
-WORKDIR_NAME=$(basename "${HOST_WORKDIR}")
+
+# shellcheck source=../common/project.sh
+source "${SCRIPT_DIR}/../common/project.sh"
+project_setup "${HOST_WORKDIR}" "${BRANCH}" || exit 1
+HOST_WORKDIR=${PROJECT_MOUNT}
 
 mkdir -p "${AGENT_CONFIG_DIR}"
 
@@ -29,9 +40,9 @@ DOCKER_ARGS=(
   --rm -it
   --add-host host.docker.internal:host-gateway
   -e PUID="$(id -u)" -e PGID="$(id -g)"
-  -v "${HOST_WORKDIR}":"/work/${WORKDIR_NAME}"
+  -v "${HOST_WORKDIR}":"${HOST_WORKDIR}"
   -v "${AGENT_CONFIG_DIR}":"/home/appuser/${HARNESS_CONFIG}"
-  -w "/work/${WORKDIR_NAME}"
+  -w "${AGENT_CWD}"
 )
 for _env in "${HARNESS_ENV[@]}"; do DOCKER_ARGS+=(-e "${_env}"); done
 
@@ -83,7 +94,6 @@ if command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 \
     fi
   ) 9>"${CLIP_LOCK}"
   clip_registered=1
-  trap clip_stop_if_idle EXIT
 
   # Wait briefly for the daemon to create the socket before mounting it, so the
   # first run doesn't bind-mount a not-yet-existent path.
@@ -107,4 +117,10 @@ else
   echo "        Install one to enable it, e.g.: sudo apt install wl-clipboard" >&2
 fi
 
+on_exit() {
+  project_finish
+  clip_stop_if_idle
+}
+trap on_exit EXIT
+git_guard_start "${HOST_WORKDIR}"
 docker run "${DOCKER_ARGS[@]}" "${IMAGE}" "$@"

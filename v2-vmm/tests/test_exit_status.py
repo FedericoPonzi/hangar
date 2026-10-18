@@ -46,6 +46,7 @@ class LauncherFixture(unittest.TestCase):
             "stop.sh",
             "stamps.sh",
             "../common/clipboard/clip-bridge.py",
+            *test_host_smoke.HOST_COMMON_SOURCES,
             "session-db.py",
             *test_host_smoke.PRIV_SOURCES,
         ))
@@ -207,7 +208,8 @@ exit "$TEST_FC_STATUS"
         path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
         path.chmod(0o755)
 
-    def run_launcher(self, status, quiet, log, terminate=False, argv=("true",)):
+    def run_launcher(self, status, quiet, log, terminate=False, argv=("true",), options=(),
+                     project=None):
         ready = self.root / "fc-ready"
         env = dict(
             self.env,
@@ -218,7 +220,7 @@ exit "$TEST_FC_STATUS"
             TEST_FC_READY=str(ready),
         )
         with subprocess.Popen(
-            ["bash", str(self.vm / "run.sh"), str(self.project), *argv],
+            ["bash", str(self.vm / "run.sh"), *options, str(project or self.project), *argv],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

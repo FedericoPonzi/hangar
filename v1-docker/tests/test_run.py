@@ -26,11 +26,14 @@ class RunTests(unittest.TestCase):
         # shared bridge daemon it would start) stays out of the test.
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for tool in ("dirname", "basename", "mkdir", "id"):
+        for tool in ("dirname", "basename", "mkdir", "id", "realpath", "git", "python3",
+                     "mktemp", "rm", "grep", "cat"):
             (self.bin / tool).symlink_to(shutil.which(tool))
         docker = self.bin / "docker"
         docker.write_text(
             '#!/bin/bash\nprintf "%s\\0" "$@" > "$TEST_DOCKER_ARGV"\n'
+            '[ -z "${TEST_DOCKER_HOOK:-}" ] || eval "$TEST_DOCKER_HOOK"\n'
+            'exit "${TEST_DOCKER_STATUS:-0}"\n'
         )
         docker.chmod(0o755)
         self.env = {
@@ -40,10 +43,12 @@ class RunTests(unittest.TestCase):
             "TEST_DOCKER_ARGV": str(self.argv_out),
         }
 
-    def run_sh(self, *args, **env):
+    def run_sh(self, *args, project=None, options=(), cwd=None, **env):
+        project = [] if project == "" else [str(project or self.project)]
         return subprocess.run(
-            ["/bin/bash", str(V1_DIR / "run.sh"), str(self.project), *args],
+            ["/bin/bash", str(V1_DIR / "run.sh"), *options, *project, *args],
             env=dict(self.env, **env),
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=30,
@@ -101,6 +106,74 @@ class RunTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("copilot claude gemini codex", result.stderr)
         self.assertFalse(self.argv_out.exists())
+
+    def mounts(self):
+        argv = self.docker_argv()
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "-v"], argv[argv.index("-w") + 1]
+
+    def test_project_is_mounted_at_its_host_path(self):
+        self.assertEqual(self.run_sh().returncode, 0)
+        real = os.path.realpath(self.project)
+        volumes, workdir = self.mounts()
+        self.assertIn(f"{real}:{real}", volumes)
+        self.assertEqual(workdir, real)
+
+    def test_relative_and_default_paths_are_resolved(self):
+        real = os.path.realpath(self.project)
+        for project, cwd in ((".", self.project), ("", self.project), ("proj", self.root)):
+            with self.subTest(project=project):
+                result = self.run_sh(project=project, cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.mounts()[1], real)
+
+    def test_paths_that_would_shadow_the_container_are_refused(self):
+        result = self.run_sh(project="/etc")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("/etc", result.stderr)
+        self.assertFalse(self.argv_out.exists())
+
+    def test_exit_status_is_returned(self):
+        self.assertEqual(self.run_sh(TEST_DOCKER_STATUS="3").returncode, 3)
+
+    def init_repo(self):
+        git = ["git", "-C", str(self.project)]
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t", HOME=str(self.root))
+        for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "i"]):
+            subprocess.run(git + args, env=env, check=True)
+        self.env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+    def test_worktree_option(self):
+        self.init_repo()
+        result = self.run_sh("bash", options=("-w", "feat"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        real = os.path.realpath(self.project)
+        volumes, workdir = self.mounts()
+        self.assertIn(f"{real}:{real}", volumes)
+        self.assertEqual(workdir, f"{real}/.worktrees/feat")
+        self.assertTrue(Path(workdir, ".git").is_file())
+        self.assertEqual(self.docker_argv()[-1], "bash")
+
+    def test_worktree_cleanup(self):
+        self.init_repo()
+        result = self.run_sh(options=("-w", "feat"), WORKTREE_CLEANUP="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.project / ".worktrees" / "feat").exists())
+
+    def test_worktree_needs_a_repo(self):
+        result = self.run_sh(options=("-w", "feat"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a git repository", result.stderr)
+        self.assertFalse(self.argv_out.exists())
+
+    def test_git_changes_are_reported_at_exit(self):
+        self.init_repo()
+        hook = f"echo evil > '{self.project}/.git/hooks/post-checkout'"
+        result = self.run_sh(TEST_DOCKER_HOOK=hook, TEST_DOCKER_STATUS="4")
+        self.assertEqual(result.returncode, 4)
+        self.assertIn("WARNING", result.stderr)
+        self.assertIn(".git/hooks/post-checkout", result.stderr)
 
     def test_image_installs_every_harness(self):
         dockerfile = (V1_DIR / "Dockerfile").read_text()
