@@ -116,6 +116,8 @@ class HostSmokeTests(unittest.TestCase):
             )
         if not Path("/run/copilot-wrapper-v2/nfs-ready").is_file():
             raise RuntimeError("NFS not ready (once per boot): ./v2-vmm/doctor.sh --fix")
+        if not Path("/run/copilot-wrapper-v2/lan-block-v1").is_file():
+            raise RuntimeError("LAN blocking not set up: ./v2-vmm/doctor.sh --fix")
         if not helper_ready() and subprocess.run(
             ["sudo", "-n", "-v"], stdin=subprocess.DEVNULL, timeout=10
         ).returncode != 0:

@@ -87,3 +87,8 @@ networking differs (e.g. [Godot](mcps/godot/README.md)). They currently register
 with Copilot only. See [mcps](mcps/README.md).
 
 There is also an [Ubuntu Docker installer](common/README.md).
+
+## TODO
+
+- [ ] Selective network access: host-approved exceptions to v2's default LAN block,
+  and potentially an internet destination allowlist.

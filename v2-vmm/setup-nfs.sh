@@ -13,6 +13,7 @@ VM_SUBNET=${VM_SUBNET:-172.16.0.0/24}
 # Must match setup-net.sh's bridge so the NFS firewall rule only accepts traffic
 # arriving on the VM bridge (not, say, a spoofed source IP from another iface).
 BRIDGE=${BRIDGE:-fcbr0}
+BRIDGE_IP=${BRIDGE_IP:-172.16.0.1}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Readiness marker lives on tmpfs (/run) so it disappears on reboot along with the
 # NFS service / firewall rule this script sets up — keeping run.sh's auto-setup
@@ -56,8 +57,8 @@ exportfs -ra 2>/dev/null || true
 # AND the VM subnet so off-bridge hosts can't reach nfsd even if they spoof a
 # 172.16.0.x source. Per-VM access is still gated by the dynamic exportfs ACL
 # (specific client IP + specific path) added by run.sh.
-iptables -C INPUT -i "${BRIDGE}" -s "${VM_SUBNET}" -p tcp --dport 2049 -j ACCEPT 2>/dev/null \
-  || iptables -I INPUT 1 -i "${BRIDGE}" -s "${VM_SUBNET}" -p tcp --dport 2049 -j ACCEPT
+iptables -C INPUT -i "${BRIDGE}" -s "${VM_SUBNET}" -d "${BRIDGE_IP}" -p tcp --dport 2049 -j ACCEPT 2>/dev/null \
+  || iptables -I INPUT 1 -i "${BRIDGE}" -s "${VM_SUBNET}" -d "${BRIDGE_IP}" -p tcp --dport 2049 -j ACCEPT
 
 # Verify the kernel NFS server is actually serving v4 on TCP/2049 before we
 # declare readiness. `systemctl enable --now` can exit 0 while nfsd fails to

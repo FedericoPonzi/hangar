@@ -33,6 +33,7 @@ class LauncherFixture(unittest.TestCase):
         self.staging = self.root / "staging"
         self.staging.mkdir()
         (self.staging / "nfs-ready").touch()
+        (self.staging / "lan-block-v1").touch()
         self.calls = self.root / "calls"
         kvm = self.root / "kvm"
         kvm.touch()

@@ -49,6 +49,27 @@ and versions work as described in the [main README](../README.md).
 - `host.docker.internal` reaches services on your host, which must listen on
   `172.16.0.1` (or `0.0.0.0`).
 
+### LAN isolation (automatic)
+
+The host firewall blocks VM connections to private IPv4 networks (including
+home LANs and VPNs), link-local/metadata addresses, shared-address space,
+multicast and directly connected IPv4 networks. Public IPv4 internet access
+still works. IPv6 traffic to the host or routed out of the VM bridge is blocked,
+even if the agent configures IPv6 inside the VM. There is no exception switch yet.
+This is v2-only; Docker v1 networking is unchanged.
+
+NFS and existing host services/MCPs remain reachable at `172.16.0.1`
+(`host.docker.internal`), but not via the host's LAN address. Isolation between
+VMs on their shared bridge is not guaranteed. This does not restrict public
+internet uploads or prevent an allowed host service from proxying traffic.
+
+`run.sh` and `doctor.sh --fix` install the rules automatically, including when
+upgrading an already-created VM network. After updating, close existing VMs and
+run `./doctor.sh --fix` to reinstall the privileged helper and apply the rules;
+no rootfs rebuild is needed. If your host network changes, rerun
+`sudo ./setup-net.sh` to refresh directly connected networks. Keep these rules
+when changing the host firewall; flushing them removes this protection.
+
 ### Running many sessions at once
 
 Up to 8 VMs can run at once; allow more with `TAP_POOL_SIZE=16 ./doctor.sh --fix`.
@@ -111,3 +132,13 @@ VMM_HOST_SMOKE=1 PYTHONDONTWRITEBYTECODE=1 \
 
 On failure a test keeps its files and prints their path and a command to stop
 its VM.
+
+The LAN firewall tests use temporary network namespaces and local test servers
+to verify public access, blocked LAN destinations, host services, IPv6 and
+setup/teardown. They need root but no VM, real LAN traffic, or agent config, and
+do not change the host's network/firewall:
+
+```bash
+sudo env VMM_NETWORK_TEST=1 PYTHONDONTWRITEBYTECODE=1 \
+  python3 -m unittest discover -s v2-vmm/tests -p test_host_network.py -v
+```

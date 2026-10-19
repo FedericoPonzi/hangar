@@ -8,6 +8,7 @@ set -euo pipefail
 
 VM_SUBNET=${VM_SUBNET:-172.16.0.0/24}
 BRIDGE=${BRIDGE:-fcbr0}
+BRIDGE_IP=${BRIDGE_IP:-172.16.0.1}
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 STAGING_ROOT=${STAGING_ROOT:-/run/copilot-wrapper-v2}
 READY_MARKER="${STAGING_ROOT}/nfs-ready"
@@ -37,8 +38,9 @@ if [ -d "${STAGING_ROOT}" ]; then
 fi
 
 exportfs -ra 2>/dev/null || true
-# Remove the current bridge-scoped rule; also try the legacy un-scoped form so an
+# Remove the current gateway-scoped rule; also try the legacy forms so an
 # upgrade from an older setup-nfs.sh doesn't leave a stale ACCEPT behind.
+iptables -D INPUT -i "${BRIDGE}" -s "${VM_SUBNET}" -d "${BRIDGE_IP}" -p tcp --dport 2049 -j ACCEPT 2>/dev/null || true
 iptables -D INPUT -i "${BRIDGE}" -s "${VM_SUBNET}" -p tcp --dport 2049 -j ACCEPT 2>/dev/null || true
 iptables -D INPUT -s "${VM_SUBNET}" -p tcp --dport 2049 -j ACCEPT 2>/dev/null || true
 

@@ -65,12 +65,14 @@ class NetScriptTests(unittest.TestCase):
         self.taps.mkdir()
         for name, body in {
             "id": 'case "$*" in -u) echo 0 ;; *) echo root ;; esac',
-            "iptables": "exit 0",
+            "iptables": 'echo "iptables $*" >> "$CALLS"; [ "$1" != -C ]',
+            "ip6tables": 'echo "ip6tables $*" >> "$CALLS"; [ "$1" != -C ]',
             "sysctl": "echo 0",
             # Taps are files in $TAPS; everything else is logged.
             "ip": r'''
 case "$*" in
   "route show default") echo "default via 10.0.0.1 dev eth0" ;;
+  "-4 route show scope link") printf '192.168.1.0/24 dev eth0\n203.0.113.0/24 dev lan0\n' ;;
   "-o link show") for t in "$TAPS"/*; do [ -e "$t" ] && echo "9: $(basename "$t"): <UP>"; done; echo "1: lo: <UP>" ;;
   "link show fcbr0") exit 1 ;;
   "link show "*) [ -e "$TAPS/$3" ] ;;
@@ -105,6 +107,63 @@ esac''',
                 result = self.run_script("setup-net.sh", TAP_POOL_SIZE=size)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.tap_names(), [])
+
+    def test_setup_blocks_local_destinations_before_allowing_internet(self):
+        result = self.run_script("setup-net.sh", TAP_POOL_SIZE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text().splitlines()
+        for subnet in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+                       "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+                       "224.0.0.0/4", "240.0.0.0/4",
+                       "192.168.1.0/24", "203.0.113.0/24"):
+            self.assertIn(f"iptables -A CW2-LAN -d {subnet} -j DROP", calls)
+        jump = "iptables -I FORWARD 1 -i fcbr0 -j CW2-LAN"
+        self.assertIn(jump, calls)
+        self.assertLess(calls.index(jump), calls.index(
+            "iptables -A FORWARD -i fcbr0 -o eth0 -j ACCEPT"))
+        self.assertIn("iptables -A CW2-HOST -d 172.16.0.1 -j RETURN", calls)
+        self.assertIn("iptables -A CW2-HOST -j DROP", calls)
+        self.assertIn("iptables -I INPUT 1 -i fcbr0 -j CW2-HOST", calls)
+        for chain in ("INPUT", "FORWARD"):
+            self.assertIn(f"ip6tables -I {chain} 1 -i fcbr0 -j DROP", calls)
+        self.assertTrue((self.root / "state" / "lan-block-v1").is_file())
+
+    def test_failed_firewall_setup_does_not_leave_a_ready_marker(self):
+        state = self.root / "state"
+        state.mkdir()
+        (state / "lan-block-v1").touch()
+        (self.bin / "ip6tables").write_text("#!/bin/bash\nexit 1\n")
+        result = self.run_script("setup-net.sh", TAP_POOL_SIZE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((state / "lan-block-v1").exists())
+
+    def test_teardown_removes_only_the_wrappers_firewall_rules(self):
+        result = self.run_script("teardown-net.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text().splitlines()
+        self.assertIn("iptables -D FORWARD -i fcbr0 -j CW2-LAN", calls)
+        self.assertIn("iptables -D INPUT -i fcbr0 -j CW2-HOST", calls)
+        for chain in ("CW2-LAN", "CW2-HOST"):
+            self.assertIn(f"iptables -F {chain}", calls)
+            self.assertIn(f"iptables -X {chain}", calls)
+        for chain in ("INPUT", "FORWARD"):
+            self.assertIn(f"ip6tables -D {chain} -i fcbr0 -j DROP", calls)
+        self.assertNotIn("iptables -F", calls)
+
+    def test_nfs_accept_cannot_bypass_the_host_lan_block(self):
+        source = (VMM_DIR / "setup-nfs.sh").read_text()
+        rules = source[source.index("iptables -C INPUT"):source.index("# Verify the kernel")]
+        result = subprocess.run(
+            ["bash", "-ec", rules],
+            env={"PATH": f"{self.bin}:/usr/bin:/bin", "CALLS": str(self.calls),
+                 "BRIDGE": "fcbr0", "BRIDGE_IP": "172.16.0.1", "VM_SUBNET": "172.16.0.0/24"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "iptables -I INPUT 1 -i fcbr0 -s 172.16.0.0/24 -d 172.16.0.1 -p tcp --dport 2049 -j ACCEPT",
+            self.calls.read_text().splitlines(),
+        )
 
     def test_teardown_removes_every_tap_whatever_the_size(self):
         for name in ("fc-tap0", "fc-tap1", "fc-tap12", "other0"):

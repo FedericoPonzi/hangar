@@ -6,6 +6,24 @@ from test_exit_status import LauncherFixture
 
 
 class ProvisioningTests(LauncherFixture):
+    def test_existing_network_without_lan_block_is_upgraded(self):
+        (self.staging / "lan-block-v1").unlink()
+        self.env.pop("NO_AUTO_SETUP")
+        self.write_command(
+            self.vm / "setup-net.sh",
+            'echo setup-net >> "$TEST_CALLS"; touch "$STAGING_ROOT/lan-block-v1"\n',
+        )
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("setup-net", self.calls.read_text())
+
+    def test_manual_setup_cannot_launch_without_lan_block(self):
+        (self.staging / "lan-block-v1").unlink()
+        result = self.run_launcher(0, 1, "")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LAN", result.stderr)
+        self.assertIn("doctor.sh --fix", result.stderr)
+
     def test_concurrent_launches_build_rootfs_once(self):
         (self.vm / "rootfs.ext4").unlink()
         (self.vm / "rootfs.ext4.buildinfo").unlink()

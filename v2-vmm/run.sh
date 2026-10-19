@@ -239,7 +239,7 @@ ensure_prereqs() {
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   fi
   # 3. Host networking: bridge + tap pool (gone after each host reboot).
-  if ! ip link show "${TAP_PREFIX}0" >/dev/null 2>&1; then
+  if ! ip link show "${TAP_PREFIX}0" >/dev/null 2>&1 || [ ! -f "${STAGING_ROOT}/lan-block-v1" ]; then
     say "==> Host network not set up — running setup-net.sh (sudo)"
     if [ -n "${QUIET}" ]; then
       run_setup setup-net ${TAP_POOL_SIZE:+"${TAP_POOL_SIZE}"} >/dev/null || die "setup-net.sh failed (re-run without QUIET to see details)."
@@ -302,6 +302,7 @@ command -v flock     >/dev/null || die "flock (util-linux) is required."
 command -v realpath  >/dev/null || die "realpath (coreutils) is required."
 command -v sudo      >/dev/null || die "sudo is required (used to export your project over NFS)."
 [ -f "${NFS_READY_MARKER}" ] || die "NFS server not ready. Run once per boot: sudo ./setup-nfs.sh"
+[ -f "${STAGING_ROOT}/lan-block-v1" ] || die "LAN blocking is not set up. Run ./doctor.sh --fix before launching a VM."
 
 # --- Resolve the project path (it may live anywhere) -----------------------
 WORK_REAL=$(realpath "${HOST_WORKDIR}")

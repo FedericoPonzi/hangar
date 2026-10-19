@@ -41,6 +41,10 @@ fi
 
 echo "Setting up bridge '${BRIDGE}' (${BRIDGE_IP}/${BRIDGE_CIDR}) + ${TAP_POOL_SIZE} taps, NAT'd via '${WAN_IFACE}'..."
 
+STATE_DIR=${STATE_DIR:-/run/copilot-wrapper-v2}
+mkdir -p "${STATE_DIR}"
+rm -f "${STATE_DIR}/lan-block-v1"
+
 # Bridge (idempotent) -------------------------------------------------------
 if ! ip link show "${BRIDGE}" >/dev/null 2>&1; then
   ip link add name "${BRIDGE}" type bridge
@@ -63,13 +67,41 @@ done
 # Forwarding + NAT ----------------------------------------------------------
 # Save the previous ip_forward value the FIRST time we enable it so teardown can
 # restore the host to how it found it (don't clobber a saved value on re-runs).
-STATE_DIR=${STATE_DIR:-/run/copilot-wrapper-v2}
 IP_FORWARD_PREV="${STATE_DIR}/ip_forward.prev"
-mkdir -p "${STATE_DIR}"
 if [ ! -f "${IP_FORWARD_PREV}" ]; then
   sysctl -n net.ipv4.ip_forward > "${IP_FORWARD_PREV}" 2>/dev/null || echo 0 > "${IP_FORWARD_PREV}"
 fi
 sysctl -w net.ipv4.ip_forward=1 >/dev/null
+
+# Match the ingress interface, not the source address: guest root can spoof IPs.
+# Install ahead of existing ACCEPT rules (including established connections).
+iptables -N CW2-LAN 2>/dev/null || iptables -F CW2-LAN
+for subnet in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 \
+    169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4; do
+  iptables -A CW2-LAN -d "${subnet}" -j DROP
+done
+# Also cover LANs using public IPv4 addresses, not just RFC1918 networks.
+LINK_ROUTES=$(ip -4 route show scope link)
+while read -r subnet rest; do
+  [[ "${subnet}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]+)?$ ]] || continue
+  iptables -A CW2-LAN -d "${subnet}" -j DROP
+done <<< "${LINK_ROUTES}"
+iptables -C FORWARD -i "${BRIDGE}" -j CW2-LAN 2>/dev/null \
+  || iptables -I FORWARD 1 -i "${BRIDGE}" -j CW2-LAN
+
+# Host services remain reachable on the VM gateway (NFS and existing MCPs), but
+# not via the host's LAN/VPN addresses. INPUT is separate from routed traffic.
+iptables -N CW2-HOST 2>/dev/null || iptables -F CW2-HOST
+iptables -A CW2-HOST -d "${BRIDGE_IP}" -j RETURN
+iptables -A CW2-HOST -j DROP
+iptables -C INPUT -i "${BRIDGE}" -j CW2-HOST 2>/dev/null \
+  || iptables -I INPUT 1 -i "${BRIDGE}" -j CW2-HOST
+
+# v2 uses IPv4. Block IPv6 at the host too, even if guest root configures it.
+for chain in INPUT FORWARD; do
+  ip6tables -C "${chain}" -i "${BRIDGE}" -j DROP 2>/dev/null \
+    || ip6tables -I "${chain}" 1 -i "${BRIDGE}" -j DROP
+done
 
 iptables -t nat -C POSTROUTING -s "${VM_SUBNET}" -o "${WAN_IFACE}" -j MASQUERADE 2>/dev/null \
   || iptables -t nat -A POSTROUTING -s "${VM_SUBNET}" -o "${WAN_IFACE}" -j MASQUERADE
@@ -82,6 +114,8 @@ iptables -C FORWARD -i "${WAN_IFACE}" -o "${BRIDGE}" \
   || iptables -A FORWARD -i "${WAN_IFACE}" -o "${BRIDGE}" \
        -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
+: > "${STATE_DIR}/lan-block-v1"
 echo "Done. Bridge '${BRIDGE}' + taps ${TAP_PREFIX}0..${TAP_PREFIX}$(( TAP_POOL_SIZE - 1 )) ready (owner: ${TAP_USER})."
+echo "LAN access blocked; public IPv4 internet and host services on ${BRIDGE_IP} remain available."
 echo "You can now run up to ${TAP_POOL_SIZE} VMs concurrently."
 echo "Tear down later with: sudo ./teardown-net.sh"
