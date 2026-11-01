@@ -109,7 +109,8 @@ rules automatically. Existing VMs retain their old guest image until restarted.
 ### Running many sessions at once
 
 Up to 8 VMs can run at once; allow more with `TAP_POOL_SIZE=16 ./doctor.sh --fix`.
-Each takes `MEM_MIB` (2 GiB) of RAM.
+Each VM has `MEM_MIB` (8 GiB by default) of guest RAM. Host RAM is allocated
+on demand, but simultaneous peaks can exhaust it; leave room for host workloads.
 
 Copilot's session history database (`session-store.db`) can't be shared between
 VMs over NFS, so each VM works on a private copy that is merged back when it
@@ -129,7 +130,7 @@ If `session-store.db` is already corrupt, close every Copilot session, move
 | Variable | Default | |
 |----------|---------|-|
 | `HARNESS`, `AGENT_CONFIG_DIR`, `COPILOT_VERSION` | | See the [main README](../README.md); `HOST_COPILOT_HOME` also works for Copilot |
-| `VCPUS` / `MEM_MIB` | `2` / `2048` | VM CPUs and memory |
+| `VCPUS` / `MEM_MIB` | `2` / `8192` | VM CPUs and memory in MiB |
 | `SCRATCH_MB` | `8192` | Writable space in the VM on top of the image, discarded on exit |
 | `TAP_POOL_SIZE` | `8` | VMs that can run at once (applied by `doctor.sh --fix`) |
 | `QUIET` | `1` | `0` shows kernel and Firecracker boot output |

@@ -23,6 +23,15 @@ class RootfsOverlayTests(LauncherFixture):
             files[Path(path).name] = int(size)
         return config, files
 
+    def test_default_memory_is_eight_gib(self):
+        self.env.pop("MEM_MIB", None)
+        config, _ = self.boot()
+        self.assertEqual(config["machine-config"]["mem_size_mib"], 8192)
+
+    def test_memory_override_is_preserved(self):
+        config, _ = self.boot(MEM_MIB="12288")
+        self.assertEqual(config["machine-config"]["mem_size_mib"], 12288)
+
     def test_shared_rootfs_is_attached_read_only_without_a_copy(self):
         config, files = self.boot()
         rootfs = config["drives"][0]

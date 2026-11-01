@@ -46,7 +46,7 @@ GATEWAY_IP=${GATEWAY_IP:-172.16.0.1}
 GUEST_CIDR=${GUEST_CIDR:-24}
 NFS_SERVER=${NFS_SERVER:-${GATEWAY_IP}}   # host bridge IP serves NFS
 VCPUS=${VCPUS:-2}
-MEM_MIB=${MEM_MIB:-2048}
+MEM_MIB=${MEM_MIB:-8192}
 # Guest-writable space on top of the shared read-only rootfs (sparse: the host only
 # pays for what the guest actually writes; discarded when the VM exits).
 SCRATCH_MB=${SCRATCH_MB:-8192}
