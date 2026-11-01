@@ -16,7 +16,7 @@ import socket, sys
 s = socket.socket(socket.AF_INET6 if ':' in sys.argv[1] else socket.AF_INET)
 if s.family == socket.AF_INET6:
     s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-s.bind((sys.argv[1], 8765))
+s.bind((sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 8765))
 s.listen()
 print('ready', flush=True)
 while True:
@@ -27,7 +27,8 @@ while True:
 CONNECT = """
 import socket, sys
 try:
-    with socket.create_connection((sys.argv[1], 8765), timeout=float(sys.argv[2])) as s:
+    port = int(sys.argv[3]) if len(sys.argv) > 3 else 8765
+    with socket.create_connection((sys.argv[1], port), timeout=float(sys.argv[2])) as s:
         assert s.recv(2) == b'ok'
 except OSError as error:
     print(f'{type(error).__name__}: {error}', file=sys.stderr)
@@ -99,11 +100,11 @@ class LanIsolationTests(unittest.TestCase):
         self.inside(self.host, "env", f"STATE_DIR={self.root / 'state'}",
                     "TAP_POOL_SIZE=1", "bash", VMM_DIR / "setup-net.sh")
 
-    def server(self, ns, address):
-        log = self.root / f"{ns}-{address.replace(':', '_')}.log"
+    def server(self, ns, address, port=8765):
+        log = self.root / f"{ns}-{address.replace(':', '_')}-{port}.log"
         with log.open("w") as output:
             process = subprocess.Popen(
-                ["ip", "netns", "exec", ns, sys.executable, "-u", "-c", SERVER, address],
+                ["ip", "netns", "exec", ns, sys.executable, "-u", "-c", SERVER, address, str(port)],
                 stdout=output, stderr=subprocess.STDOUT,
             )
         def stop():
@@ -117,9 +118,26 @@ class LanIsolationTests(unittest.TestCase):
                 self.fail(f"test server failed: {log.read_text()}")
             time.sleep(0.02)
 
-    def reachable(self, ns, address, timeout=1):
-        return self.inside(ns, sys.executable, "-c", CONNECT, address, timeout,
+    def reachable(self, ns, address, timeout=1, port=8765):
+        return self.inside(ns, sys.executable, "-c", CONNECT, address, timeout, port,
                            check=False).returncode == 0
+
+    def test_only_host_emulator_adbd_is_reachable_at_docker_gateway(self):
+        self.ip("-n", self.host, "addr", "add", "172.17.0.1/32", "dev", "lo")
+        for port in (5555, 5037):
+            self.server(self.host, "172.17.0.1", port)
+            self.assertTrue(self.reachable(self.host, "172.17.0.1", port=port))
+        self.assertTrue(self.reachable(self.guest, "172.17.0.1", port=5555))
+        self.assertFalse(self.reachable(self.guest, "172.17.0.1", port=5037))
+        self.assertFalse(self.reachable(self.guest, "172.17.0.1"))
+        self.setup_network()
+        self.assertTrue(self.reachable(self.guest, "172.17.0.1", port=5555))
+        # Moving the same endpoint off-host must not create a LAN exception.
+        self.ip("-n", self.host, "addr", "del", "172.17.0.1/32", "dev", "lo")
+        self.ip("-n", self.lan, "addr", "add", "172.17.0.1/32", "dev", "lo")
+        self.server(self.lan, "172.17.0.1", 5555)
+        self.assertTrue(self.reachable(self.host, "172.17.0.1", port=5555))
+        self.assertFalse(self.reachable(self.guest, "172.17.0.1", port=5555))
 
     def assert_ipv6_reachable(self, ns, address):
         result = self.inside(ns, sys.executable, "-c", CONNECT, address, 10, check=False)
@@ -156,7 +174,7 @@ class LanIsolationTests(unittest.TestCase):
         self.assertEqual(rules.count("-A FORWARD -i fcbr0 -j CW2-LAN\n"), 1)
         self.inside(self.host, "env", f"STATE_DIR={self.root / 'state'}",
                     "bash", VMM_DIR / "teardown-net.sh")
-        self.assertFalse((self.root / "state" / "lan-block-v1").exists())
+        self.assertFalse((self.root / "state" / "lan-block-v2").exists())
         rules = self.inside(self.host, "iptables", "-S").stdout
         self.assertNotIn("CW2-LAN", rules)
         self.assertNotIn("CW2-HOST", rules)

@@ -48,7 +48,7 @@ done
 # so we leave the host's sysctl as we found it. (If no saved value exists we leave
 # it untouched rather than guess.)
 STATE_DIR=${STATE_DIR:-/run/copilot-wrapper-v2}
-rm -f "${STATE_DIR}/lan-block-v1"
+rm -f "${STATE_DIR}/lan-block-v1" "${STATE_DIR}/lan-block-v2"
 IP_FORWARD_PREV="${STATE_DIR}/ip_forward.prev"
 if [ -f "${IP_FORWARD_PREV}" ]; then
   prev=$(cat "${IP_FORWARD_PREV}" 2>/dev/null || echo "")

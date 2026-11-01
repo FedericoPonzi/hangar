@@ -126,16 +126,26 @@ esac''',
         self.assertIn("iptables -I INPUT 1 -i fcbr0 -j CW2-HOST", calls)
         for chain in ("INPUT", "FORWARD"):
             self.assertIn(f"ip6tables -I {chain} 1 -i fcbr0 -j DROP", calls)
-        self.assertTrue((self.root / "state" / "lan-block-v1").is_file())
+        self.assertTrue((self.root / "state" / "lan-block-v2").is_file())
 
     def test_failed_firewall_setup_does_not_leave_a_ready_marker(self):
         state = self.root / "state"
         state.mkdir()
-        (state / "lan-block-v1").touch()
+        (state / "lan-block-v2").touch()
         (self.bin / "ip6tables").write_text("#!/bin/bash\nexit 1\n")
         result = self.run_script("setup-net.sh", TAP_POOL_SIZE="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((state / "lan-block-v1").exists())
+        self.assertFalse((state / "lan-block-v2").exists())
+
+    def test_emulator_exception_is_only_for_the_host_adbd_tcp_endpoint(self):
+        result = self.run_script("setup-net.sh", TAP_POOL_SIZE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text().splitlines()
+        exception = "iptables -A CW2-HOST -d 172.17.0.1 -p tcp --dport 5555 -j RETURN"
+        self.assertIn(exception, calls)
+        self.assertLess(calls.index(exception), calls.index("iptables -A CW2-HOST -j DROP"))
+        self.assertEqual([call for call in calls if "172.17.0.1" in call], [exception])
+        self.assertIn("iptables -A CW2-LAN -d 172.16.0.0/12 -j DROP", calls)
 
     def test_teardown_removes_only_the_wrappers_firewall_rules(self):
         result = self.run_script("teardown-net.sh")

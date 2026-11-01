@@ -94,6 +94,8 @@ mount -t proc     proc /proc            2>/dev/null
 grep -qw quiet /proc/cmdline 2>/dev/null && QUIET=1
 mount -t sysfs    sys  /sys             2>/dev/null
 mount -t devtmpfs dev  /dev             2>/dev/null
+# devtmpfs hides image-baked links; Bash process substitution needs this one.
+ln -sfn /proc/self/fd /dev/fd || log "WARNING: could not restore /dev/fd; Bash process substitution may fail"
 mkdir -p /dev/pts /run
 mount -t devpts   devpts /dev/pts       2>/dev/null
 mark init

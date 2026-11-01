@@ -6,19 +6,31 @@ from test_exit_status import LauncherFixture
 
 
 class ProvisioningTests(LauncherFixture):
-    def test_existing_network_without_lan_block_is_upgraded(self):
-        (self.staging / "lan-block-v1").unlink()
+    def test_existing_network_with_old_policy_is_upgraded(self):
+        (self.staging / "lan-block-v2").unlink(missing_ok=True)
+        (self.staging / "lan-block-v1").touch()
         self.env.pop("NO_AUTO_SETUP")
         self.write_command(
             self.vm / "setup-net.sh",
-            'echo setup-net >> "$TEST_CALLS"; touch "$STAGING_ROOT/lan-block-v1"\n',
+            'echo setup-net >> "$TEST_CALLS"; touch "$STAGING_ROOT/lan-block-v2"\n',
+        )
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("setup-net", self.calls.read_text())
+
+    def test_existing_network_without_lan_block_is_upgraded(self):
+        (self.staging / "lan-block-v2").unlink()
+        self.env.pop("NO_AUTO_SETUP")
+        self.write_command(
+            self.vm / "setup-net.sh",
+            'echo setup-net >> "$TEST_CALLS"; touch "$STAGING_ROOT/lan-block-v2"\n',
         )
         result = self.run_launcher(0, 1, "")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("setup-net", self.calls.read_text())
 
     def test_manual_setup_cannot_launch_without_lan_block(self):
-        (self.staging / "lan-block-v1").unlink()
+        (self.staging / "lan-block-v2").unlink()
         result = self.run_launcher(0, 1, "")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("LAN", result.stderr)

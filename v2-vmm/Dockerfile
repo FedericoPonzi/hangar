@@ -12,7 +12,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 #              "Failed to find 'tcp' protocol" (getprotobyname can't resolve tcp)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl gpg git gosu ca-certificates netbase sudo \
-    iproute2 iputils-ping procps busybox util-linux rsync nfs-common \
+    iproute2 iputils-ping procps busybox util-linux rsync nfs-common adb \
     gcc g++ make libc6-dev linux-libc-dev libclang-dev pkg-config \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg \

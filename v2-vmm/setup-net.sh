@@ -43,7 +43,7 @@ echo "Setting up bridge '${BRIDGE}' (${BRIDGE_IP}/${BRIDGE_CIDR}) + ${TAP_POOL_S
 
 STATE_DIR=${STATE_DIR:-/run/copilot-wrapper-v2}
 mkdir -p "${STATE_DIR}"
-rm -f "${STATE_DIR}/lan-block-v1"
+rm -f "${STATE_DIR}/lan-block-v1" "${STATE_DIR}/lan-block-v2"
 
 # Bridge (idempotent) -------------------------------------------------------
 if ! ip link show "${BRIDGE}" >/dev/null 2>&1; then
@@ -93,6 +93,8 @@ iptables -C FORWARD -i "${BRIDGE}" -j CW2-LAN 2>/dev/null \
 # not via the host's LAN/VPN addresses. INPUT is separate from routed traffic.
 iptables -N CW2-HOST 2>/dev/null || iptables -F CW2-HOST
 iptables -A CW2-HOST -d "${BRIDGE_IP}" -j RETURN
+# Emulator adbd exposed on the host's Docker bridge; no routed LAN exception.
+iptables -A CW2-HOST -d 172.17.0.1 -p tcp --dport 5555 -j RETURN
 iptables -A CW2-HOST -j DROP
 iptables -C INPUT -i "${BRIDGE}" -j CW2-HOST 2>/dev/null \
   || iptables -I INPUT 1 -i "${BRIDGE}" -j CW2-HOST
@@ -114,8 +116,9 @@ iptables -C FORWARD -i "${WAN_IFACE}" -o "${BRIDGE}" \
   || iptables -A FORWARD -i "${WAN_IFACE}" -o "${BRIDGE}" \
        -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 
-: > "${STATE_DIR}/lan-block-v1"
+: > "${STATE_DIR}/lan-block-v2"
 echo "Done. Bridge '${BRIDGE}' + taps ${TAP_PREFIX}0..${TAP_PREFIX}$(( TAP_POOL_SIZE - 1 )) ready (owner: ${TAP_USER})."
 echo "LAN access blocked; public IPv4 internet and host services on ${BRIDGE_IP} remain available."
+echo "Host emulator adbd is also allowed at 172.17.0.1:5555 (TCP only)."
 echo "You can now run up to ${TAP_POOL_SIZE} VMs concurrently."
 echo "Tear down later with: sudo ./teardown-net.sh"

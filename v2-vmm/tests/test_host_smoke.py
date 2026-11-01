@@ -116,7 +116,7 @@ class HostSmokeTests(unittest.TestCase):
             )
         if not Path("/run/copilot-wrapper-v2/nfs-ready").is_file():
             raise RuntimeError("NFS not ready (once per boot): ./v2-vmm/doctor.sh --fix")
-        if not Path("/run/copilot-wrapper-v2/lan-block-v1").is_file():
+        if not Path("/run/copilot-wrapper-v2/lan-block-v2").is_file():
             raise RuntimeError("LAN blocking not set up: ./v2-vmm/doctor.sh --fix")
         if not helper_ready() and subprocess.run(
             ["sudo", "-n", "-v"], stdin=subprocess.DEVNULL, timeout=10
@@ -236,6 +236,9 @@ class HostSmokeTests(unittest.TestCase):
                         f"rm \"$HOME/.{harness}/smoke-delete\"; "
                         f"stat -f -c %T \"$HOME/.{harness}\" > config-fstype; "
                         "command -v copilot claude gemini codex | wc -l > agents-out; "
+                        "adb version > adb-version; "
+                        "mapfile -t views < <(printf 'second\\nfirst\\n' | sort); "
+                        "printf '%s\\n' \"${views[@]}\" > sorted-views; "
                         "getent hosts host.docker.internal | cut -d' ' -f1 > host-alias; "
                         "printf 'clip ✓' | xclip -selection clipboard; "
                         "printf '%s\\0' \"$@\" > argv-out; "
@@ -316,6 +319,8 @@ class HostSmokeTests(unittest.TestCase):
                 # Live-mounted, not a copy that's merged back on exit.
                 self.assertEqual((out / "config-fstype").read_text(), "nfs\n")
                 self.assertEqual((out / "agents-out").read_text().strip(), "4")
+                self.assertIn("Android Debug Bridge version", (out / "adb-version").read_text())
+                self.assertEqual((out / "sorted-views").read_text(), "first\nsecond\n")
                 self.assertEqual((out / "host-alias").read_text(), "172.16.0.1\n")
                 deadline = time.monotonic() + 10
                 while not (project / "clip-out").exists() and time.monotonic() < deadline:

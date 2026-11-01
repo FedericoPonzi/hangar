@@ -57,7 +57,7 @@ slot_count() {
   while [ "${n}" -lt 200 ] && ip link show "${TAP_PREFIX}${n}" >/dev/null 2>&1; do n=$((n + 1)); done
   echo "${n}"
 }
-net_up() { [ "$(slot_count)" -gt 0 ] && [ -f "${STAGING_ROOT}/lan-block-v1" ]; }
+net_up() { [ "$(slot_count)" -gt 0 ] && [ -f "${STAGING_ROOT}/lan-block-v2" ]; }
 # Slots asked for with TAP_POOL_SIZE that don't exist yet (setup-net.sh only adds).
 pool_short() {
   [ -n "${TAP_POOL_SIZE:-}" ] && [ "$(slot_count)" -lt "${TAP_POOL_SIZE}" ]
@@ -125,7 +125,7 @@ report() {
     fail "TAP_POOL_SIZE='${TAP_POOL_SIZE}' is not a number from 1 to 200" "unset it or pick e.g. TAP_POOL_SIZE=16"
   elif [ "${slots}" -eq 0 ]; then
     todo "VM network is not set up" "${hint}"
-  elif [ ! -f "${STAGING_ROOT}/lan-block-v1" ]; then
+  elif [ ! -f "${STAGING_ROOT}/lan-block-v2" ]; then
     todo "VM network needs LAN blocking" "${hint}"
   elif pool_short; then
     todo "VM network has ${slots} slots; TAP_POOL_SIZE asks for ${TAP_POOL_SIZE}" "TAP_POOL_SIZE=${TAP_POOL_SIZE} ${HERE}/doctor.sh --fix"

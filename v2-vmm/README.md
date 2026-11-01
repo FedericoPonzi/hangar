@@ -55,7 +55,7 @@ The host firewall blocks VM connections to private IPv4 networks (including
 home LANs and VPNs), link-local/metadata addresses, shared-address space,
 multicast and directly connected IPv4 networks. Public IPv4 internet access
 still works. IPv6 traffic to the host or routed out of the VM bridge is blocked,
-even if the agent configures IPv6 inside the VM. There is no exception switch yet.
+even if the agent configures IPv6 inside the VM. There is no general exception switch.
 This is v2-only; Docker v1 networking is unchanged.
 
 NFS and existing host services/MCPs remain reachable at `172.16.0.1`
@@ -63,12 +63,48 @@ NFS and existing host services/MCPs remain reachable at `172.16.0.1`
 VMs on their shared bridge is not guaranteed. This does not restrict public
 internet uploads or prevent an allowed host service from proxying traffic.
 
+The one additional host endpoint allowed is **TCP `172.17.0.1:5555`** for an
+Android emulator's `adbd` (see below). Other ports on that address, including the
+host ADB server on `5037`, remain blocked. The exception applies only when the
+address belongs to the host, not to forwarded LAN traffic.
+
 `run.sh` and `doctor.sh --fix` install the rules automatically, including when
 upgrading an already-created VM network. After updating, close existing VMs and
 run `./doctor.sh --fix` to reinstall the privileged helper and apply the rules;
 no rootfs rebuild is needed. If your host network changes, rerun
 `sudo ./setup-net.sh` to refresh directly connected networks. Keep these rules
 when changing the host firewall; flushing them removes this protection.
+
+### Host Android emulator and screenshots
+
+Expose the emulator's **adbd** endpoint on the host at `172.17.0.1:5555`.
+It must accept connections from the VM subnet (`172.16.0.0/24`); a listener
+bound only to `127.0.0.1` is not reachable. Any additional host firewall must
+also permit this connection. Do not expose the host ADB server on `5037`.
+
+The guest includes `adb` and runs its own ADB server. Inside the VM:
+
+```bash
+adb connect 172.17.0.1:5555
+adb -s 172.17.0.1:5555 shell getprop ro.product.model
+adb -s 172.17.0.1:5555 exec-out screencap -p > emulator.png
+```
+
+Save captures under the mounted project to retain them after the VM exits.
+Guest boot restores `/dev/fd -> /proc/self/fd` after mounting devtmpfs, enabling
+Bash process substitution (`<(...)`) used by screenshot scripts.
+
+To apply these changes, close existing sessions and run **on the host**:
+
+```bash
+cd /path/to/copilot-wrapper/v2-vmm
+./build.sh
+./doctor.sh --fix
+./run.sh /path/to/project
+```
+
+`doctor.sh --fix` reinstalls the updated helper and upgrades existing firewall
+rules automatically. Existing VMs retain their old guest image until restarted.
 
 ### Running many sessions at once
 
@@ -121,7 +157,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v2-vmm/tests -v
 The second boots real VMs on your host, using temporary projects and configs, to
 check boot and exit status, the NFS mounts, argument passing, terminal resize,
 clipboard, `host.docker.internal`, another agent, password-free launches, a `-w`
-worktree at its host path, and
+worktree at its host path, guest `adb`, Bash process substitution for screenshot
+scripts, and
 several VMs (and the host) sharing one config without losing history. Run
 `./v2-vmm/doctor.sh --fix` first and don't start other VMs meanwhile:
 
@@ -135,7 +172,8 @@ its VM.
 
 The LAN firewall tests use temporary network namespaces and local test servers
 to verify public access, blocked LAN destinations, host services, IPv6 and
-setup/teardown. They need root but no VM, real LAN traffic, or agent config, and
+setup/teardown, including the host-only emulator port exception. They need root
+but no VM, real LAN traffic, or agent config, and
 do not change the host's network/firewall:
 
 ```bash

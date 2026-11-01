@@ -52,7 +52,7 @@ class DoctorFixture(unittest.TestCase):
         self.helper = self.write(self.root / "vmm-priv", f"""
             echo "helper $1" >> "{self.calls}"
             case "$1" in
-              setup-net) touch "{self.net_up}" "{self.staging}/lan-block-v1"; [ -z "${{2:-}}" ] || echo "$2" > "{self.taps}" ;;
+              setup-net) touch "{self.net_up}" "{self.staging}/lan-block-v2"; [ -z "${{2:-}}" ] || echo "$2" > "{self.taps}" ;;
               setup-nfs) touch "{self.staging}/nfs-ready" ;;
             esac
         """)
@@ -90,7 +90,7 @@ class DoctorFixture(unittest.TestCase):
         (self.priv / "VERSION").write_text(priv_stamp(self.vm) + "\n")
         self.allow.touch()
         self.net_up.touch()
-        (self.staging / "lan-block-v1").touch()
+        (self.staging / "lan-block-v2").touch()
         (self.staging / "nfs-ready").touch()
 
     def doctor(self, *args, **env):
@@ -112,15 +112,26 @@ class DoctorFixture(unittest.TestCase):
 
 
 class DoctorCheckTests(DoctorFixture):
-    def test_existing_network_needs_lan_policy_upgrade(self):
-        (self.staging / "lan-block-v1").unlink()
+    def test_existing_network_with_old_policy_requires_upgrade(self):
+        (self.staging / "lan-block-v2").unlink(missing_ok=True)
+        (self.staging / "lan-block-v1").touch()
         rc, out, _ = self.doctor()
         self.assertEqual(rc, 0, out)
         self.assertIn("LAN blocking", out)
         rc, out, calls = self.doctor("--fix")
         self.assertEqual(rc, 0, out)
         self.assertIn("helper setup-net", calls)
-        self.assertTrue((self.staging / "lan-block-v1").is_file())
+        self.assertTrue((self.staging / "lan-block-v2").is_file())
+
+    def test_existing_network_needs_lan_policy_upgrade(self):
+        (self.staging / "lan-block-v2").unlink()
+        rc, out, _ = self.doctor()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("LAN blocking", out)
+        rc, out, calls = self.doctor("--fix")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("helper setup-net", calls)
+        self.assertTrue((self.staging / "lan-block-v2").is_file())
 
     def test_ready_host_reports_ready(self):
         rc, out, calls = self.doctor()
