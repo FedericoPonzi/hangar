@@ -1,10 +1,12 @@
 import fcntl
+import os
+import signal
 import sqlite3
 import subprocess
 import unittest
 
 from test_exit_status import LauncherFixture
-from test_session_db import SCHEMA, add_turn
+from test_session_db import SCHEMA, add_turn, wait_for_progress
 
 
 PRIVATE = ".copilot-wrapper-v2"
@@ -122,6 +124,107 @@ class PrivateDbTests(LauncherFixture):
         self.assertEqual(self.master.read_bytes(), b"not a database" * 100)
         self.assertEqual(self.leftovers(), [])
         self.assert_cleaned_up()
+
+    def interrupt_launcher(self, signum, phase):
+        env = dict(self.env, TEST_FC_STATUS="0", TEST_FC_LOG="", TEST_FC_WAIT="0", QUIET="1")
+        with subprocess.Popen(
+            ["bash", str(self.vm / "run.sh"), str(self.project), "true"],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True,
+        ) as process:
+            try:
+                progress = wait_for_progress(process, phase)
+                process.send_signal(signum)
+                stdout, stderr = process.communicate(timeout=5)
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 128 + signum, progress + stderr.decode())
+        self.assert_cleaned_up()
+        return progress + stderr.decode()
+
+    def test_ctrl_c_during_exit_merge_keeps_history_for_recovery(self):
+        self.env["TEST_FC_HOOK"] = GUEST_WRITES
+        writer = sqlite3.connect(self.master, isolation_level=None)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            output = self.interrupt_launcher(signal.SIGINT, "waiting for database write lock")
+            self.assertIn("kept", output)
+            self.assertEqual(len(self.leftovers()), 1)
+            self.assertEqual(self.turns(), [("host", "from the host")])
+        finally:
+            writer.close()
+        self.env["TEST_FC_HOOK"] = ""
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(self.turns(), [("host", "from the host"), ("vm", "from the vm")])
+
+    def test_terminating_recovery_stops_before_boot_and_keeps_history(self):
+        self.leftover("run.dead01", "unmerged")
+        self.env["TEST_FC_HOOK"] = 'touch "$TEST_CONFIG/booted"'
+        writer = sqlite3.connect(self.master, isolation_level=None)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            output = self.interrupt_launcher(signal.SIGTERM, "waiting for database write lock")
+            self.assertIn("Recovering", output)
+            self.assertIn("kept", output)
+            self.assertEqual(self.leftovers(), ["run.dead01"])
+            self.assertFalse((self.config / "booted").exists())
+        finally:
+            writer.close()
+
+    def test_cancelling_the_recovery_lock_wait_is_prompt(self):
+        root = self.config / PRIVATE
+        root.mkdir()
+        with open(root / "lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.interrupt_launcher(signal.SIGINT, "Waiting for session history recovery lock")
+        self.assertEqual(self.leftovers(), [])
+
+    def close_progress_pipe_during_exit(self, cancel=False):
+        self.env["TEST_FC_HOOK"] = GUEST_WRITES
+        env = dict(self.env, TEST_FC_STATUS="0", TEST_FC_LOG="", TEST_FC_WAIT="0", QUIET="1")
+        writer = sqlite3.connect(self.master, isolation_level=None)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            with subprocess.Popen(
+                ["bash", str(self.vm / "run.sh"), str(self.project), "true"],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=True,
+            ) as process:
+                try:
+                    wait_for_progress(process, "waiting for database write lock")
+                    process.stderr.close()
+                    if cancel:
+                        process.send_signal(signal.SIGINT)
+                    else:
+                        writer.execute("ROLLBACK")
+                    process.communicate(timeout=10)
+                finally:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+        finally:
+            writer.close()
+        self.assertEqual(process.returncode, 130 if cancel else 0)
+        if cancel:
+            self.assertEqual(len(self.leftovers()), 1)
+            self.assertEqual(self.turns(), [("host", "from the host")])
+        else:
+            self.assertEqual(self.leftovers(), [])
+            self.assertEqual(self.turns(), [("host", "from the host"), ("vm", "from the vm")])
+        self.assert_cleaned_up()
+
+    def test_broken_progress_pipe_does_not_abort_exit_cleanup(self):
+        self.close_progress_pipe_during_exit()
+
+    def test_ctrl_c_with_a_broken_progress_pipe_retains_history_and_cleans_up(self):
+        self.close_progress_pipe_during_exit(cancel=True)
 
 
 if __name__ == "__main__":

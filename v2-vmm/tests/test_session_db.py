@@ -1,8 +1,13 @@
+import os
+import runpy
+import select
+import signal
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_exit_status import VMM_DIR
 
@@ -45,6 +50,22 @@ def add_turn(db, session, index, text, when="2026-01-01 00:00:00"):
     db.execute("INSERT INTO assistant_usage_events (session_id, model) VALUES (?, 'm')", (session,))
     db.execute("INSERT INTO search_index VALUES (?, ?, 'turn', ?)",
                (text, session, f"{session}:turn:{index}"))
+
+
+def wait_for_progress(process, message, timeout=5):
+    import time
+
+    output = b""
+    deadline = time.monotonic() + timeout
+    while message.encode() not in output:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([process.stderr], [], [], remaining)[0]:
+            raise AssertionError(f"Missing progress {message!r}: {output.decode()}")
+        chunk = os.read(process.stderr.fileno(), 4096)
+        if not chunk:
+            raise AssertionError(f"Process exited before {message!r}: {output.decode()}")
+        output += chunk
+    return output.decode()
 
 
 class SessionDbTests(unittest.TestCase):
@@ -192,6 +213,240 @@ class SessionDbTests(unittest.TestCase):
         self.tool("merge", self.master, a)
         self.assertEqual(self.search("reindexed"), ["old:turn:0"])
         self.assertEqual(self.search("hello"), [])
+
+    def test_search_preparation_does_not_hold_the_master_write_lock(self):
+        private = self.vm("a")
+        db = connect(private)
+        add_turn(db, "vm", 0, "from vm")
+        db.close()
+        module = runpy.run_path(str(VMM_DIR / "session-db.py"))
+        merge = module["merge"]
+        original = module["virtual_rows"]
+        checked = []
+
+        def while_another_writer_is_active(db, schema, name):
+            if schema == "p":
+                writer = sqlite3.connect(self.master, isolation_level=None, timeout=0)
+                try:
+                    writer.execute("BEGIN IMMEDIATE")
+                    writer.execute("INSERT OR IGNORE INTO sessions (id) VALUES ('concurrent')")
+                    writer.execute("COMMIT")
+                    checked.append(name)
+                finally:
+                    writer.close()
+            yield from original(db, schema, name)
+
+        try:
+            with mock.patch.dict(merge.__globals__, virtual_rows=while_another_writer_is_active):
+                merge(str(self.master), str(private))
+            self.assertEqual(checked, ["search_index"])
+            self.assertIn(("concurrent",), self.rows("SELECT id FROM sessions"))
+            self.assertIn(("vm", 0, "from vm"), self.turns())
+        finally:
+            for db in module["KEEP_OPEN"]:
+                db.close()
+
+    def test_merge_reports_phases_and_elapsed_time(self):
+        private = self.vm("a")
+        result = self.tool("merge", self.master, private)
+        for phase in ("preparing search index search_index", "waiting for database write lock",
+                      "merging table turns", "merging search index search_index", "merge complete"):
+            self.assertIn(phase, result.stderr)
+        self.assertRegex(result.stderr, r"merge complete.*\d+\.\d+s")
+
+    def test_broken_progress_pipe_keeps_committed_history_and_wal_files(self):
+        private = self.vm("a")
+        db = connect(private)
+        add_turn(db, "vm", 0, "unmerged")
+        db.close()
+        inodes = {suffix: Path(f"{self.master}{suffix}").stat().st_ino
+                  for suffix in ("-wal", "-shm")}
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            result = subprocess.run(
+                ["python3", str(VMM_DIR / "session-db.py"), "merge",
+                 str(self.master), str(private)],
+                stdout=subprocess.PIPE, stderr=write_fd, timeout=5)
+        finally:
+            os.close(write_fd)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            {suffix: Path(f"{self.master}{suffix}").stat().st_ino for suffix in inodes}, inodes)
+        self.assertEqual(self.rows("SELECT count(*) FROM assistant_usage_events WHERE session_id='vm'"),
+                         [(1,)])
+
+    def test_unexpected_error_does_not_close_the_master_connection(self):
+        private = self.vm("a")
+        inodes = {suffix: Path(f"{self.master}{suffix}").stat().st_ino
+                  for suffix in ("-wal", "-shm")}
+        script = """
+import runpy, sys
+def fail(db, name, since):
+    raise RuntimeError("unexpected merge failure")
+def inject(frame, event, arg):
+    if event == "call" and frame.f_code.co_name == "main":
+        frame.f_globals["merge_table"] = fail
+        sys.settrace(None)
+sys.settrace(inject)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        result = subprocess.run(
+            ["python3", "-c", script, str(VMM_DIR / "session-db.py"),
+             "merge", str(self.master), str(private)],
+            capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexpected merge failure", result.stderr)
+        self.assertEqual(
+            {suffix: Path(f"{self.master}{suffix}").stat().st_ino for suffix in inodes}, inodes)
+
+    def test_interrupting_a_lock_wait_is_prompt_and_preserves_history(self):
+        private = self.vm("a")
+        db = connect(private)
+        add_turn(db, "vm", 0, "unmerged")
+        db.close()
+        writer = connect(self.master)
+        writer.execute("BEGIN IMMEDIATE")
+        try:
+            with subprocess.Popen(
+                ["python3", str(VMM_DIR / "session-db.py"), "merge",
+                 str(self.master), str(private)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+            ) as process:
+                try:
+                    progress = wait_for_progress(process, "waiting for database write lock")
+                    process.send_signal(signal.SIGINT)
+                    _, stderr = process.communicate(timeout=5)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+            self.assertEqual(process.returncode, 130, progress + stderr.decode())
+            self.assertIn("cancelled", stderr.decode())
+            self.assertIn("retained", stderr.decode())
+            self.assertTrue(private.exists())
+            self.assertEqual(self.turns(), [("old", 0, "hello old")])
+        finally:
+            writer.execute("ROLLBACK")
+            writer.close()
+        self.tool("merge", self.master, private)
+        self.assertIn(("vm", 0, "unmerged"), self.turns())
+
+    def test_terminating_a_merge_rolls_back_partial_writes(self):
+        private = self.vm("a")
+        db = connect(private)
+        add_turn(db, "vm", 0, "unmerged")
+        db.close()
+        script = """
+import os, runpy, sys
+module = runpy.run_path(sys.argv[1])
+original = module["merge_table"]
+def pause_after_turns(db, name, since):
+    original(db, name, since)
+    if name == "turns":
+        print("partial writes ready", file=sys.stderr, flush=True)
+        db.execute(
+            "WITH RECURSIVE n(x) AS (VALUES (0) UNION ALL SELECT x+1 FROM n WHERE x<100000) "
+            "SELECT sum(a.x+b.x) FROM n AS a CROSS JOIN n AS b").fetchone()
+module["merge"].__globals__["merge_table"] = pause_after_turns
+os._exit(module["main"](sys.argv[2:]))
+"""
+        with subprocess.Popen(
+            ["python3", "-c", script, str(VMM_DIR / "session-db.py"),
+             "merge", str(self.master), str(private)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        ) as process:
+            try:
+                progress = wait_for_progress(process, "partial writes ready")
+                process.send_signal(signal.SIGTERM)
+                _, stderr = process.communicate(timeout=5)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+        self.assertEqual(process.returncode, 143, progress + stderr.decode())
+        self.assertIn("cancelled", stderr.decode())
+        self.assertEqual(self.turns(), [("old", 0, "hello old")])
+        self.assertEqual(self.rows("SELECT id FROM sessions"), [("old",)])
+        self.tool("merge", self.master, private)
+        self.assertEqual(self.rows("SELECT count(*) FROM assistant_usage_events WHERE session_id='vm'"),
+                         [(1,)])
+
+    def test_large_search_reindex_uses_bounded_sql_work(self):
+        db = connect(self.master)
+        try:
+            db.execute("BEGIN")
+            db.executemany("INSERT INTO search_index VALUES (?, ?, 'turn', ?)", [
+                (f"body {i}", f"session-{i % 10}", f"bulk:{i}") for i in range(3000)])
+            db.execute("COMMIT")
+        finally:
+            db.close()
+        private = self.vm("a")
+        db = connect(private)
+        db.execute("UPDATE search_index SET content = 'reindexed ' || source_id")
+        db.close()
+        db = connect(self.master)
+        try:
+            db.execute("INSERT INTO search_index VALUES ('host only', 'host', 'turn', 'host:0')")
+            db.execute("ATTACH DATABASE ? AS p", (str(private),))
+            sql = db.execute(
+                "SELECT sql FROM sqlite_master WHERE name = 'search_index'").fetchone()[0]
+            module = runpy.run_path(str(VMM_DIR / "session-db.py"))
+            steps = 0
+
+            def limit_work():
+                nonlocal steps
+                steps += 1000
+                return steps > 1_000_000
+
+            # Bound VM instructions, not wall time: an unindexed nested scan is quadratic.
+            db.set_progress_handler(limit_work, 1000)
+            changed = module["prepare_virtual"](db, "search_index", sql, set())
+            db.execute("BEGIN")
+            module["merge_virtual"](db, "search_index", sql, changed)
+            db.set_progress_handler(None, 0)
+            db.execute("COMMIT")
+            self.assertEqual(
+                db.execute("SELECT content, source_id FROM search_index ORDER BY source_id").fetchall(),
+                sorted(
+                    db.execute("SELECT content, source_id FROM p.search_index").fetchall()
+                    + [("host only", "host:0")], key=lambda row: row[1]))
+        finally:
+            db.set_progress_handler(None, 0)
+            db.close()
+
+    def test_search_reindex_preserves_duplicate_null_keys(self):
+        db = connect(self.master)
+        db.executemany("INSERT INTO search_index VALUES (?, NULL, 'turn', NULL)",
+                       [("first old",), ("second old",)])
+        db.close()
+        private = self.vm("a")
+        db = connect(private)
+        db.execute("UPDATE search_index SET content = replace(content, 'old', 'new') "
+                   "WHERE session_id IS NULL")
+        db.close()
+        self.tool("merge", self.master, private)
+        self.assertEqual(self.rows(
+            "SELECT content FROM search_index WHERE session_id IS NULL ORDER BY content"),
+            [("first new",), ("second new",)])
+        self.assertEqual(self.search("hello"), ["old:turn:0"])
+
+    def test_multiple_search_indexes_and_a_new_index_merge_together(self):
+        private = self.vm("a")
+        db = connect(private)
+        db.executescript("""
+            CREATE VIRTUAL TABLE notes_search USING fts5(body, note_id UNINDEXED);
+            INSERT INTO notes_search VALUES ('new note', 'note-1');
+            UPDATE search_index SET content = 'reindexed';
+        """)
+        db.close()
+        self.tool("merge", self.master, private)
+        self.assertEqual(self.search("reindexed"), ["old:turn:0"])
+        self.assertEqual(self.rows(
+            "SELECT note_id FROM notes_search WHERE notes_search MATCH 'note'"), [("note-1",)])
+        self.tool("merge", self.master, private)
+        self.assertEqual(self.rows("SELECT count(*) FROM notes_search"), [(1,)])
 
     def test_the_masters_wal_and_shm_are_never_deleted(self):
         # VMs bind their private -wal/-shm over these paths: unlinking them on the

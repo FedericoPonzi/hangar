@@ -418,6 +418,8 @@ tmark exported
 cleanup() {
   [ -n "${CLEANED_UP:-}" ] && return 0
   CLEANED_UP=1
+  trap 'pdb_cancel 130' INT
+  trap 'pdb_cancel 143' TERM
   nfs_unexport
   # Remove our own pid + starting markers BEFORE the idle check so we don't count
   # ourselves as a still-running/launching VM. Then, if we were the last VM, tear
@@ -445,6 +447,9 @@ cleanup() {
   rm -rf "${RUN_DIR}"
   tmark cleaned-up
   timing_report
+  if [ -n "${PDB_CANCEL_RC:-}" ]; then
+    exit "${PDB_CANCEL_RC}"
+  fi
 }
 trap cleanup EXIT
 
@@ -458,44 +463,96 @@ trap cleanup EXIT
 PDB_ROOT="${CONFIG_REAL}/.copilot-wrapper-v2"
 PDB_DIR=""
 PDB_READY=""
+PDB_PID=""
+PDB_CANCEL_RC=""
+pdb_report() {
+  ( trap '' PIPE; printf '%s\n' "$*" >&2 ) || true
+}
+pdb_cancel() {
+  if [ -z "${PDB_CANCEL_RC}" ]; then
+    PDB_CANCEL_RC=$1
+    pdb_report "==> Cancelling session history operation; unmerged copies will be kept."
+  fi
+  [ -z "${PDB_PID}" ] || kill -TERM "${PDB_PID}" 2>/dev/null || true
+}
+pdb_task() {
+  local rc=0
+  [ -z "${PDB_CANCEL_RC}" ] || return "${PDB_CANCEL_RC}"
+  "$@" &
+  PDB_PID=$!
+  if [ -n "${PDB_CANCEL_RC}" ]; then
+    kill -TERM "${PDB_PID}" 2>/dev/null || true
+  fi
+  wait "${PDB_PID}" || rc=$?
+  if [ -n "${PDB_CANCEL_RC}" ]; then
+    # wait is interrupted by the trap; reap the child before releasing its owner lock.
+    while kill -0 "${PDB_PID}" 2>/dev/null; do
+      wait "${PDB_PID}" || true
+    done
+    wait "${PDB_PID}" && rc=0 || rc=$?
+  fi
+  PDB_PID=""
+  return "${rc}"
+}
+trap 'pdb_cancel 130' INT
+trap 'pdb_cancel 143' TERM
 pdb_merge_dir() {
   local d=$1 db rc=0
   for db in "${HARNESS_SQLITE[@]}"; do
     [ -e "${d}/${db}" ] || continue
     # Drop each merged copy so a retry never adds its rows twice.
-    if python3 "${SCRIPT_DIR}/session-db.py" merge "${CONFIG_REAL}/${db}" "${d}/${db}"; then
+    if pdb_task python3 "${SCRIPT_DIR}/session-db.py" merge "${CONFIG_REAL}/${db}" "${d}/${db}"; then
       rm -f "${d}/${db}" "${d}/${db}-wal" "${d}/${db}-shm" "${d}/${db}.base.json"
     else
       rc=1
     fi
+    [ -z "${PDB_CANCEL_RC}" ] || return "${PDB_CANCEL_RC}"
   done
   return "${rc}"
 }
 pdb_recover() {
-  local d
+  local d recovery_fd rc
   for d in "${PDB_ROOT}"/run.*; do
     [ -d "${d}" ] || continue
-    (
-      exec 7>"${d}/owner.lock"
-      flock -n 7 || exit 0
-      if pdb_merge_dir "${d}"; then
-        rm -rf "${d}"
-      else
-        echo "Warning: could not merge ${d} (from an earlier run) into ${CONFIG_REAL}; kept for the next launch." >&2
-      fi
-    ) || true
+    exec {recovery_fd}>"${d}/owner.lock"
+    if ! flock -n "${recovery_fd}"; then
+      exec {recovery_fd}>&-
+      continue
+    fi
+    pdb_report "==> Recovering session history from ${d}"
+    rc=0
+    pdb_merge_dir "${d}" || rc=$?
+    if [ "${rc}" -eq 0 ]; then
+      rm -rf "${d}"
+    else
+      pdb_report "Warning: could not merge ${d} (from an earlier run) into ${CONFIG_REAL}; kept for the next launch."
+    fi
+    exec {recovery_fd}>&-
+    [ -z "${PDB_CANCEL_RC}" ] || return "${PDB_CANCEL_RC}"
   done
 }
 pdb_finish() {
   [ -n "${PDB_DIR}" ] || return 0
   if [ -n "${FC_PID:-}" ] && kill -0 "${FC_PID}" 2>/dev/null; then
-    echo "Warning: the VM is still running; its ${HARNESS} database copy is kept in ${PDB_DIR} and merged by a later launch." >&2
+    pdb_report "Warning: the VM is still running; its ${HARNESS} database copy is kept in ${PDB_DIR} and merged by a later launch."
     return 0
   fi
+  if [ -n "${PDB_CANCEL_RC}" ] && [ -n "${PDB_READY}" ]; then
+    pdb_report "Warning: this VM's ${HARNESS} session history was kept in ${PDB_DIR}; the next launch retries the merge."
+    return 0
+  fi
+  [ -z "${PDB_READY}" ] || pdb_report "==> Saving ${HARNESS} session history"
   if [ -z "${PDB_READY}" ] || pdb_merge_dir "${PDB_DIR}"; then
-    ( exec 7>"${PDB_ROOT}/lock"; flock 7; rm -rf "${PDB_DIR}" )
+    local finish_fd
+    exec {finish_fd}>"${PDB_ROOT}/lock"
+    if pdb_task flock "${finish_fd}"; then
+      rm -rf "${PDB_DIR}"
+    else
+      pdb_report "Warning: session history directory ${PDB_DIR} was kept for cleanup on the next launch."
+    fi
+    exec {finish_fd}>&-
   else
-    echo "Warning: this VM's ${HARNESS} session history was kept in ${PDB_DIR}; the next launch retries the merge." >&2
+    pdb_report "Warning: this VM's ${HARNESS} session history was kept in ${PDB_DIR}; the next launch retries the merge."
   fi
 }
 if [ "${#HARNESS_SQLITE[@]}" -gt 0 ]; then
@@ -505,19 +562,25 @@ if [ "${#HARNESS_SQLITE[@]}" -gt 0 ]; then
   # The root lock orders creating a run dir (and taking its owner.lock) before any
   # recovery can look at it.
   exec {PDB_ROOT_FD}>"${PDB_ROOT}/lock"
-  flock "${PDB_ROOT_FD}"
-  pdb_recover
+  pdb_report "==> Waiting for session history recovery lock"
+  pdb_task flock "${PDB_ROOT_FD}" || exit "${PDB_CANCEL_RC:-1}"
+  pdb_recover || exit "${PDB_CANCEL_RC:-1}"
+  [ -z "${PDB_CANCEL_RC}" ] || exit "${PDB_CANCEL_RC}"
   PDB_DIR=$(mktemp -d "${PDB_ROOT}/run.XXXXXX") || die "cannot create a run dir in '${PDB_ROOT}'."
   # Held for the whole run, and inherited by Firecracker on purpose.
   exec {PDB_FD}>"${PDB_DIR}/owner.lock"
   flock -n "${PDB_FD}"
   exec {PDB_ROOT_FD}>&-
   for db in "${HARNESS_SQLITE[@]}"; do
-    python3 "${SCRIPT_DIR}/session-db.py" snapshot "${CONFIG_REAL}/${db}" "${PDB_DIR}/${db}" \
-      || die "cannot copy '${CONFIG_REAL}/${db}' for this VM. If it is corrupt, close every ${HARNESS} session, move it aside and rebuild it (see the v2-vmm README)."
+    if ! pdb_task python3 "${SCRIPT_DIR}/session-db.py" snapshot "${CONFIG_REAL}/${db}" "${PDB_DIR}/${db}"; then
+      [ -z "${PDB_CANCEL_RC}" ] || exit "${PDB_CANCEL_RC}"
+      die "cannot copy '${CONFIG_REAL}/${db}' for this VM. If it is corrupt, close every ${HARNESS} session, move it aside and rebuild it (see the v2-vmm README)."
+    fi
+    [ -z "${PDB_CANCEL_RC}" ] || exit "${PDB_CANCEL_RC}"
   done
   PDB_READY=1
 fi
+trap - INT TERM
 
 # --- Per-instance scratch disk ---------------------------------------------
 # Every VM boots the SHARED rootfs.ext4 read-only (no per-run copy) and vm-init.sh

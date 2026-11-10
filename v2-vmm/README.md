@@ -116,6 +116,11 @@ Copilot's session history database (`session-store.db`) can't be shared between
 VMs over NFS, so each VM works on a private copy that is merged back when it
 exits. Sessions from one VM appear in the others' `/resume` once it exits, and
 nothing is lost if a VM is killed: the next launch merges what it left behind.
+History recovery and merging print their current phase and elapsed time, even
+with `QUIET=1`. Search-index changes are prepared before taking the shared
+database's write lock. Ctrl+C during recovery or merging cancels the operation,
+rolls back unfinished writes, and keeps the private history for the next launch;
+it does not discard sessions.
 Don't run v1-docker, or Copilot directly on the host, on the same config
 directory while VMs are running: they write the database in place, and SQLite's
 locking doesn't work between a host process and a VM, so a write that overlaps

@@ -26,20 +26,57 @@ Connections to MASTER are never closed (the process exits with os._exit): closin
 the last one deletes MASTER-wal/-shm, which running VMs bind their private copies
 over, and unlinking those on the NFS server silently detaches the binds.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 import re
+import signal
 import sqlite3
 import sys
+import time
+import traceback
 
 MISSING_ROWID = 0
 KEEP_OPEN = []  # MASTER connections: never closed, not even by the garbage collector
+CANCEL_SIGNAL = None
+
+
+class Cancelled(Exception):
+    pass
+
+
+def request_cancel(signum, frame):
+    global CANCEL_SIGNAL
+    if CANCEL_SIGNAL is None:
+        CANCEL_SIGNAL = signum
+
+
+def check_cancelled():
+    if CANCEL_SIGNAL is not None:
+        raise Cancelled()
+
+
+def report(message):
+    try:
+        print(f"session-db: {message}", file=sys.stderr, flush=True)
+    except OSError:
+        # A disconnected terminal must not abort a merge or close MASTER's WAL files.
+        pass
+
+
+@contextmanager
+def phase(message):
+    started = time.monotonic()
+    report(message)
+    yield
+    report(f"{message} done ({time.monotonic() - started:.2f}s)")
 
 
 def connect(path):
     db = sqlite3.connect(path, timeout=60, isolation_level=None)
     db.execute("PRAGMA busy_timeout = 60000")
+    db.set_progress_handler(lambda: CANCEL_SIGNAL is not None, 10000)
     return db
 
 
@@ -100,6 +137,7 @@ def virtual_rows(db, schema, name):
     """(row hash, row) for every row of a virtual table, over all its columns."""
     listed = ", ".join(map(q, columns(db, schema, name)))
     for row in db.execute(f"SELECT {listed} FROM {schema}.{q(name)}"):
+        check_cancelled()
         yield row_hash(row), row
 
 
@@ -112,7 +150,8 @@ def snapshot(master, private):
     if os.path.isfile(master) and os.path.getsize(master) > 0:
         src = connect(master)
         KEEP_OPEN.append(src)
-        src.backup(out)
+        with phase("copying session history"):
+            src.backup(out, pages=256, progress=lambda *_: check_cancelled())
     out.execute("PRAGMA journal_mode = WAL")
     base = {"max_rowid": max_rowids(out), "virtual_rows": {
         name: sorted(h for h, _ in virtual_rows(out, "main", name))
@@ -143,6 +182,7 @@ def ensure_schema(db, src):
 
 
 def merge(master, private):
+    started = time.monotonic()
     with open(private + ".base.json") as f:
         base = json.load(f)
     if not os.path.isfile(private):
@@ -152,43 +192,88 @@ def merge(master, private):
     try:
         db.execute("PRAGMA journal_mode = WAL")
         db.execute("ATTACH DATABASE ? AS p", (private,))
-        db.execute("BEGIN IMMEDIATE")
-        ensure_schema(db, "p")
-        for name, sql in tables(db, "p").items():
+        source_tables = tables(db, "p")
+        prepared = {}
+        for name, sql in source_tables.items():
+            check_cancelled()
             if is_virtual(sql):
-                merge_virtual(db, name, sql, set(base["virtual_rows"].get(name, ())))
+                with phase(f"preparing search index {name}"):
+                    prepared[name] = prepare_virtual(
+                        db, name, sql, set(base["virtual_rows"].get(name, ())))
+        with phase("waiting for database write lock"):
+            begin_merge(db)
+        ensure_schema(db, "p")
+        for name, sql in source_tables.items():
+            check_cancelled()
+            if is_virtual(sql):
+                with phase(f"merging search index {name}"):
+                    merge_virtual(db, name, sql, prepared[name])
             else:
-                merge_table(db, name, base["max_rowid"].get(name, MISSING_ROWID))
+                with phase(f"merging table {name}"):
+                    merge_table(db, name, base["max_rowid"].get(name, MISSING_ROWID))
+        check_cancelled()
         db.execute("COMMIT")
+        report(f"merge complete ({time.monotonic() - started:.2f}s)")
     except BaseException:
+        db.set_progress_handler(None, 0)
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+
+
+def begin_merge(db):
+    deadline = time.monotonic() + 60
+    db.execute("PRAGMA busy_timeout = 100")
+    try:
+        while True:
+            check_cancelled()
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as e:
+                if e.sqlite_errorcode & 255 != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                    raise
+    finally:
+        db.execute("PRAGMA busy_timeout = 60000")
 
 
 def shared_columns(db, name):
     return [c for c in columns(db, "p", name) if c in set(columns(db, "main", name))]
 
 
-def merge_virtual(db, name, sql, seen):
+def prepare_virtual(db, name, sql, seen):
+    t = q(name)
+    cols = columns(db, "p", name)
+    changed = q(f"_sdb_changed_{name}")
+    listed = ", ".join(map(q, cols))
+    db.execute("SAVEPOINT prepare_search")
+    db.execute(f"CREATE TEMP TABLE {changed} AS SELECT {listed} FROM p.{t} WHERE 0")
+    db.executemany(f"INSERT INTO temp.{changed} VALUES ({', '.join('?' * len(cols))})",
+                   (row for h, row in virtual_rows(db, "p", name) if h not in seen))
+    keys = [c for c in unindexed(sql) if c in cols]
+    if keys:
+        db.execute(f"CREATE INDEX temp.{q(f'_sdb_keys_{name}')} ON {changed} "
+                   f"({', '.join(map(q, keys))})")
+    db.execute("RELEASE prepare_search")
+    return changed
+
+
+def merge_virtual(db, name, sql, changed):
     """Rows this VM added or changed replace MASTER rows with the same UNINDEXED key."""
+    if not db.execute(f"SELECT 1 FROM temp.{changed} LIMIT 1").fetchone():
+        db.execute(f"DROP TABLE temp.{changed}")
+        return
     t = q(name)
     cols = shared_columns(db, name)
-    all_cols = columns(db, "p", name)
-    keep = [all_cols.index(c) for c in cols]
-    changed = [[row[i] for i in keep] for h, row in virtual_rows(db, "p", name) if h not in seen]
-    if not changed:
-        return
     listed = ", ".join(map(q, cols))
-    db.execute(f"CREATE TEMP TABLE _sdb_changed AS SELECT {listed} FROM p.{t} WHERE 0")
-    db.executemany(f"INSERT INTO temp._sdb_changed VALUES ({', '.join('?' * len(cols))})", changed)
     keys = [c for c in unindexed(sql) if c in cols]
     if keys:
         match = " AND ".join(f"m.{q(k)} IS n.{q(k)}" for k in keys)
+        # FTS cannot index these keys: scan it once and probe the indexed temp table.
         db.execute(f"DELETE FROM main.{t} WHERE rowid IN (SELECT m.rowid FROM main.{t} AS m "
-                   f"JOIN temp._sdb_changed AS n ON {match})")
-    db.execute(f"INSERT INTO main.{t} ({listed}) SELECT {listed} FROM temp._sdb_changed")
-    db.execute("DROP TABLE temp._sdb_changed")
+                   f"CROSS JOIN temp.{changed} AS n ON {match})")
+    db.execute(f"INSERT INTO main.{t} ({listed}) SELECT {listed} FROM temp.{changed}")
+    db.execute(f"DROP TABLE temp.{changed}")
 
 
 def merge_table(db, name, since):
@@ -221,18 +306,26 @@ def merge_table(db, name, since):
 
 def main(argv):
     if len(argv) != 3 or argv[0] not in ("snapshot", "merge"):
-        print(__doc__.split("\n\n")[2], file=sys.stderr)
+        report(__doc__.split("\n\n")[2])
         return 2
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, request_cancel)
     try:
         (snapshot if argv[0] == "snapshot" else merge)(argv[1], argv[2])
-    except (OSError, sqlite3.Error, ValueError, KeyError) as e:
-        print(f"session-db: {argv[0]} {argv[2]} failed: {e}", file=sys.stderr)
+    except (Cancelled, OSError, sqlite3.Error, ValueError, KeyError) as e:
+        if CANCEL_SIGNAL is not None:
+            report(f"{argv[0]} cancelled; private history retained at {argv[2]}")
+            return 128 + CANCEL_SIGNAL
+        report(f"{argv[0]} {argv[2]} failed: {e}")
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    rc = main(sys.argv[1:])
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(rc)  # never close MASTER (see above)
+    rc = 1
+    try:
+        rc = main(sys.argv[1:])
+    except BaseException:
+        report(traceback.format_exc().rstrip())
+    finally:
+        os._exit(rc)  # never close MASTER (see above)
