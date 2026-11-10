@@ -253,6 +253,37 @@ class SessionDbTests(unittest.TestCase):
                       "merging table turns", "merging search index search_index", "merge complete"):
             self.assertIn(phase, result.stderr)
         self.assertRegex(result.stderr, r"merge complete.*\d+\.\d+s")
+        self.assertNotIn(" done (", result.stderr)
+        self.assertNotIn("\r", result.stderr)
+
+    def test_terminal_progress_reuses_line_and_finishes_before_errors(self):
+        module = runpy.run_path(str(VMM_DIR / "session-db.py"))
+        with mock.patch.object(module["sys"], "stderr") as terminal:
+            terminal.isatty.return_value = True
+            with module["phase"]("merging table turns"):
+                pass
+            with module["phase"]("next"):
+                pass
+            module["report"]("merge failed")
+        output = "".join(call.args[0] for call in terminal.write.call_args_list)
+        self.assertEqual(output.count("\n"), 1)
+        self.assertIn("\rsession-db: merging table turns", output)
+        self.assertIn("\rsession-db: next", output)
+        self.assertIn("\rsession-db: merge failed", output)
+
+    def test_snapshot_finishes_terminal_progress_line(self):
+        private = self.vm("a")
+        module = runpy.run_path(str(VMM_DIR / "session-db.py"))
+        try:
+            with mock.patch.object(module["sys"], "stderr") as terminal:
+                terminal.isatty.return_value = True
+                module["snapshot"](str(self.master), str(private))
+            output = "".join(call.args[0] for call in terminal.write.call_args_list)
+            self.assertTrue(output.endswith("\n"))
+            self.assertEqual(output.count("\n"), 1)
+        finally:
+            for db in module["KEEP_OPEN"]:
+                db.close()
 
     def test_broken_progress_pipe_keeps_committed_history_and_wal_files(self):
         private = self.vm("a")

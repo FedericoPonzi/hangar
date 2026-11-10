@@ -41,6 +41,7 @@ import traceback
 MISSING_ROWID = 0
 KEEP_OPEN = []  # MASTER connections: never closed, not even by the garbage collector
 CANCEL_SIGNAL = None
+PROGRESS_WIDTH = 0
 
 
 class Cancelled(Exception):
@@ -58,9 +59,16 @@ def check_cancelled():
         raise Cancelled()
 
 
-def report(message):
+def report(message, progress=False):
+    global PROGRESS_WIDTH
     try:
-        print(f"session-db: {message}", file=sys.stderr, flush=True)
+        text = f"session-db: {message}"
+        if sys.stderr.isatty() and (progress or PROGRESS_WIDTH):
+            print("\r" + text.ljust(PROGRESS_WIDTH), end="" if progress else "\n",
+                  file=sys.stderr, flush=True)
+            PROGRESS_WIDTH = len(text) if progress else 0
+        else:
+            print(text, file=sys.stderr, flush=True)
     except OSError:
         # A disconnected terminal must not abort a merge or close MASTER's WAL files.
         pass
@@ -68,10 +76,8 @@ def report(message):
 
 @contextmanager
 def phase(message):
-    started = time.monotonic()
-    report(message)
+    report(message, progress=True)
     yield
-    report(f"{message} done ({time.monotonic() - started:.2f}s)")
 
 
 def connect(path):
@@ -161,6 +167,7 @@ def snapshot(master, private):
     with open(private + ".base.json", "w") as f:
         json.dump(base, f)
     os.replace(tmp, private)
+    report("session history copied")
 
 
 def ensure_schema(db, src):
