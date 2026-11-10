@@ -13,7 +13,8 @@ when the VM exits.
 The merge never deletes or rewrites what other writers added, so any number of VMs
 (and processes on the host) can share one MASTER:
   - rows a table keys explicitly (e.g. sessions.id): added if missing; replaced only
-    by a row with a newer updated_at, when the table has one;
+    by a row with a newer updated_at, when the table has one. Missing-key rows
+    are compared by their full contents instead of treating NULL as an identity;
   - rowid tables keyed by session_id (turns, events, ...): rows inserted since the
     snapshot are appended with fresh ids, replacing same-key rows (UNIQUE constraints);
   - FTS tables (which reuse rowids): rows added or changed since the snapshot
@@ -288,9 +289,11 @@ def merge_table(db, name, since):
     key = explicit_key(db, "p", name)
     if key:
         listed = ", ".join(map(q, cols))
-        db.execute(f"INSERT OR IGNORE INTO main.{t} ({listed}) SELECT {listed} FROM p.{t}")
+        # Nullable primary keys do not conflict, so unchanged snapshot rows need a full-row comparison.
+        db.execute(f"INSERT OR IGNORE INTO main.{t} ({listed}) SELECT {listed} FROM p.{t} "
+                   f"EXCEPT SELECT {listed} FROM main.{t}")
         if "updated_at" in cols:
-            match = " AND ".join(f"m.{q(k)} IS s.{q(k)}" for k in key)
+            match = " AND ".join(f"m.{q(k)} = s.{q(k)}" for k in key)
             sets = ", ".join(f"{q(c)} = s.{q(c)}" for c in cols if c not in key)
             db.execute(
                 f"UPDATE main.{t} AS m SET {sets} FROM p.{t} AS s "

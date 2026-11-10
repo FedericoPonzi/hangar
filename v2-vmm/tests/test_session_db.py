@@ -478,6 +478,55 @@ os._exit(module["main"](sys.argv[2:]))
         self.assertEqual(self.rows("SELECT name, content FROM dynamic_context_items ORDER BY 1"),
                          [("kept", "host"), ("new", "vm")])
 
+    def test_null_session_ids_do_not_duplicate_or_overwrite_distinct_records(self):
+        db = connect(self.master)
+        db.executemany("INSERT INTO sessions (id, summary, updated_at) VALUES (NULL, ?, ?)",
+                       [("existing", "2026-01-01"), ("existing", "2026-01-01")])
+        db.close()
+        private = self.vm("a")
+        db = connect(private)
+        db.execute("INSERT INTO sessions (id, summary, updated_at) "
+                   "VALUES (NULL, 'new record', '2026-03-01')")
+        db.close()
+        for _ in range(2):
+            self.tool("merge", self.master, private)
+        self.assertEqual(self.rows(
+            "SELECT summary, updated_at FROM sessions WHERE id IS NULL ORDER BY summary"),
+            [("existing", "2026-01-01"), ("existing", "2026-01-01"),
+             ("new record", "2026-03-01")])
+
+    def test_many_null_session_ids_use_bounded_sql_work(self):
+        db = connect(self.master)
+        try:
+            db.execute("BEGIN")
+            db.executemany("INSERT INTO sessions (id, summary) VALUES (NULL, ?)",
+                           [(f"orphan {i}",) for i in range(3000)])
+            db.execute("COMMIT")
+        finally:
+            db.close()
+        private = self.vm("a")
+        db = connect(self.master)
+        try:
+            db.execute("ATTACH DATABASE ? AS p", (str(private),))
+            module = runpy.run_path(str(VMM_DIR / "session-db.py"))
+            steps = 0
+
+            def limit_work():
+                nonlocal steps
+                steps += 1000
+                return steps > 1_000_000
+
+            db.execute("BEGIN")
+            db.set_progress_handler(limit_work, 1000)
+            module["merge_table"](db, "sessions", 0)
+            db.set_progress_handler(None, 0)
+            db.execute("COMMIT")
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM sessions WHERE id IS NULL").fetchone()[0], 3000)
+        finally:
+            db.set_progress_handler(None, 0)
+            db.close()
+
     def test_schema_added_by_a_newer_agent_reaches_the_master(self):
         a = self.vm("a")
         db = connect(a)

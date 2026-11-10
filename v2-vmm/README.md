@@ -126,9 +126,26 @@ directory while VMs are running: they write the database in place, and SQLite's
 locking doesn't work between a host process and a VM, so a write that overlaps
 a VM's merge can corrupt it.
 
-If `session-store.db` is already corrupt, close every Copilot session, move
-`~/dev/copilot_config/session-store.db*` aside, start Copilot and run
-`/chronicle reindex` to rebuild it.
+### Repairing corrupt history offline
+
+Close **all** wrapper and host Copilot sessions, then run on the host without
+`sudo`, from the repository root:
+
+```bash
+python3 v2-vmm/repair.py --config-dir ~/dev/copilot_config --salvage-conflicts
+```
+
+This backs up the master and leftover private databases, rebuilds their search
+indexes, and installs repaired copies only after integrity checks pass. Keep the
+printed `history-repair-*` directory until you have checked your history.
+`--salvage-conflicts` archives rejected records in `conflicts.db`; omit it to abort
+on conflicts instead. Recovery is best effort: some history may remain archived
+or unavailable in `/resume`. No VM image rebuild is needed.
+
+Unreadable pages require a SQLite CLI with working
+[`.recover`](https://www.sqlite.org/recovery.html) support; select one with
+`--sqlite3 /path/to/sqlite3`. Some distro builds lack it. Raw recovery SQL is
+retained alongside the backups.
 
 ## Settings
 
