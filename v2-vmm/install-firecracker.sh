@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# install-firecracker.sh — download the Firecracker binary + matching guest
+# install-firecracker.sh — download the Firecracker binary + guest
 # kernel into this folder. Firecracker has no official apt/deb package; it ships
 # as a single self-contained static binary, so "keeping it up to date" just
 # means re-running this script.
 #
 #   ./install-firecracker.sh                 # latest release (default)
 #   FC_VERSION=v1.10.1 ./install-firecracker.sh   # pin a specific version
+#   CI_VERSION=v1.10 ./install-firecracker.sh    # select the guest kernel bucket
 #   FC_SHA256=<hex> ./install-firecracker.sh       # pin/verify the FC tarball hash
 #   KERNEL_SHA256=<hex> ./install-firecracker.sh   # pin/verify the guest kernel hash
 #   SYSTEM_INSTALL=1 ./install-firecracker.sh      # also copy to /usr/local/bin
@@ -17,7 +18,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # By default track the latest GitHub release so re-running upgrades in place.
-# Pin with FC_VERSION=vX.Y.Z. CI_VERSION (kernel bucket) is derived from it.
+# Pin with FC_VERSION=vX.Y.Z.
 FC_VERSION=${FC_VERSION:-latest}
 if [ "${FC_VERSION}" = "latest" ]; then
   echo "Resolving latest Firecracker release..."
@@ -28,8 +29,27 @@ if [ "${FC_VERSION}" = "latest" ]; then
     exit 1
   fi
 fi
-# Kernel CI bucket is keyed by the FC minor series (e.g. v1.10 for v1.10.1).
-CI_VERSION=${CI_VERSION:-$(echo "${FC_VERSION}" | sed -E 's/^(v[0-9]+\.[0-9]+).*/\1/')}
+
+FC_INSTALLED=0
+if [ -x "${SCRIPT_DIR}/firecracker" ]; then
+  if INSTALLED_VERSION=$("${SCRIPT_DIR}/firecracker" --version); then
+    if [ "${INSTALLED_VERSION%%$'\n'*}" = "Firecracker ${FC_VERSION}" ]; then
+      FC_INSTALLED=1
+      echo "Firecracker ${FC_VERSION} is already installed."
+      if [ -f "${SCRIPT_DIR}/vmlinux" ] &&
+         [ "${SYSTEM_INSTALL:-0}" != "1" ] &&
+         [ -z "${CI_VERSION:-}${KERNEL_SERIES:-}${KERNEL_FILE:-}${KERNEL_SHA256:-}" ]; then
+        exit 0
+      fi
+    fi
+  else
+    echo "WARNING: could not read the installed Firecracker version; reinstalling." >&2
+  fi
+fi
+
+# Kernel artifacts are not published for every Firecracker release. Keep the
+# default bucket independent of FC_VERSION; v1.10 has 5.10 kernels for both arches.
+CI_VERSION=${CI_VERSION:-v1.10}
 # Kernel series to pick from the CI bucket (latest patch is resolved at runtime).
 # Set KERNEL_FILE to a full name (e.g. vmlinux-5.10.223) to pin an exact kernel.
 KERNEL_SERIES=${KERNEL_SERIES:-5.10}
@@ -54,44 +74,46 @@ fi
 cd "${SCRIPT_DIR}"
 
 # Firecracker binary --------------------------------------------------------
-FC_TARBALL="firecracker-${FC_VERSION}-${ARCH}.tgz"
-FC_URL="https://github.com/firecracker-microvm/firecracker/releases/download/${FC_VERSION}/${FC_TARBALL}"
+if [ "${FC_INSTALLED}" != "1" ]; then
+  FC_TARBALL="firecracker-${FC_VERSION}-${ARCH}.tgz"
+  FC_URL="https://github.com/firecracker-microvm/firecracker/releases/download/${FC_VERSION}/${FC_TARBALL}"
 
-echo "Downloading Firecracker ${FC_VERSION} (${ARCH})..."
-curl -fsSL -o "${FC_TARBALL}" "${FC_URL}"
+  echo "Downloading Firecracker ${FC_VERSION} (${ARCH})..."
+  curl -fsSL -o "${FC_TARBALL}" "${FC_URL}"
 
-# Integrity check. Firecracker publishes a <tarball>.sha256.txt next to each
-# asset; verify against it. For stronger (supply-chain) assurance you can pin a
-# known-good hash out-of-band:  FC_SHA256=<hex> ./install-firecracker.sh
-if [ -n "${FC_SHA256:-}" ]; then
-  echo "Verifying Firecracker tarball against pinned FC_SHA256..."
-  echo "${FC_SHA256}  ${FC_TARBALL}" | sha256sum -c - \
-    || { echo "Firecracker checksum MISMATCH (pinned). Aborting." >&2; rm -f "${FC_TARBALL}"; exit 1; }
-else
-  echo "Verifying Firecracker tarball against published SHA256..."
-  if curl -fsSL -o "${FC_TARBALL}.sha256.txt" "${FC_URL}.sha256.txt"; then
-    # The published file lists the bare tarball name; check it as-is.
-    ( cd "${SCRIPT_DIR}" && sha256sum -c "${FC_TARBALL}.sha256.txt" ) \
-      || { echo "Firecracker checksum MISMATCH. Aborting." >&2; rm -f "${FC_TARBALL}" "${FC_TARBALL}.sha256.txt"; exit 1; }
-    rm -f "${FC_TARBALL}.sha256.txt"
+  # Integrity check. Firecracker publishes a <tarball>.sha256.txt next to each
+  # asset; verify against it. For stronger (supply-chain) assurance you can pin a
+  # known-good hash out-of-band:  FC_SHA256=<hex> ./install-firecracker.sh
+  if [ -n "${FC_SHA256:-}" ]; then
+    echo "Verifying Firecracker tarball against pinned FC_SHA256..."
+    echo "${FC_SHA256}  ${FC_TARBALL}" | sha256sum -c - \
+      || { echo "Firecracker checksum MISMATCH (pinned). Aborting." >&2; rm -f "${FC_TARBALL}"; exit 1; }
   else
-    if [ "${ALLOW_UNVERIFIED_FIRECRACKER:-}" = "1" ]; then
-      echo "WARNING: no published SHA256 found for ${FC_TARBALL}; continuing UNVERIFIED (ALLOW_UNVERIFIED_FIRECRACKER=1)." >&2
+    echo "Verifying Firecracker tarball against published SHA256..."
+    if curl -fsSL -o "${FC_TARBALL}.sha256.txt" "${FC_URL}.sha256.txt"; then
+      # The published file lists the bare tarball name; check it as-is.
+      ( cd "${SCRIPT_DIR}" && sha256sum -c "${FC_TARBALL}.sha256.txt" ) \
+        || { echo "Firecracker checksum MISMATCH. Aborting." >&2; rm -f "${FC_TARBALL}" "${FC_TARBALL}.sha256.txt"; exit 1; }
+      rm -f "${FC_TARBALL}.sha256.txt"
     else
-      echo "ERROR: could not download the published SHA256 for ${FC_TARBALL}; refusing to use an unverified binary." >&2
-      echo "       Retry (network blip?), pin a known-good hash with FC_SHA256=<hex>, or" >&2
-      echo "       override at your own risk with ALLOW_UNVERIFIED_FIRECRACKER=1." >&2
-      rm -f "${FC_TARBALL}"
-      exit 1
+      if [ "${ALLOW_UNVERIFIED_FIRECRACKER:-}" = "1" ]; then
+        echo "WARNING: no published SHA256 found for ${FC_TARBALL}; continuing UNVERIFIED (ALLOW_UNVERIFIED_FIRECRACKER=1)." >&2
+      else
+        echo "ERROR: could not download the published SHA256 for ${FC_TARBALL}; refusing to use an unverified binary." >&2
+        echo "       Retry (network blip?), pin a known-good hash with FC_SHA256=<hex>, or" >&2
+        echo "       override at your own risk with ALLOW_UNVERIFIED_FIRECRACKER=1." >&2
+        rm -f "${FC_TARBALL}"
+        exit 1
+      fi
     fi
   fi
-fi
 
-tar -xzf "${FC_TARBALL}"
-cp "release-${FC_VERSION}-${ARCH}/firecracker-${FC_VERSION}-${ARCH}" ./firecracker
-chmod +x ./firecracker
-rm -rf "release-${FC_VERSION}-${ARCH}" "${FC_TARBALL}"
-echo "  -> $(./firecracker --version | head -n1)"
+  tar -xzf "${FC_TARBALL}"
+  cp "release-${FC_VERSION}-${ARCH}/firecracker-${FC_VERSION}-${ARCH}" ./firecracker
+  chmod +x ./firecracker
+  rm -rf "release-${FC_VERSION}-${ARCH}" "${FC_TARBALL}"
+  echo "  -> $(./firecracker --version | head -n1)"
+fi
 
 # Guest kernel --------------------------------------------------------------
 # Kernel filenames in the CI bucket include the full patch version (e.g.
@@ -105,7 +127,7 @@ if [ -z "${KERNEL_FILE}" ]; then
     | tr '<' '\n' \
     | sed -n "s#^Key>firecracker-ci/${CI_VERSION}/${ARCH}/\(vmlinux-${KERNEL_SERIES}\.[0-9][0-9]*\)\$#\1#p" \
     | sort -V | tail -n1)
-  [ -n "${KERNEL_FILE}" ] || { echo "Could not find a vmlinux-${KERNEL_SERIES}.* kernel in the CI bucket." >&2; exit 1; }
+  [ -n "${KERNEL_FILE}" ] || { echo "Could not find a vmlinux-${KERNEL_SERIES}.* kernel in ${BUCKET}/firecracker-ci/${CI_VERSION}/${ARCH}/. Check CI_VERSION and KERNEL_SERIES." >&2; exit 1; }
 fi
 KERNEL_URL="${BUCKET}/firecracker-ci/${CI_VERSION}/${ARCH}/${KERNEL_FILE}"
 echo "Downloading guest kernel ${KERNEL_FILE}..."
