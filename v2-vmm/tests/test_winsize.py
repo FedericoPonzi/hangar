@@ -2,6 +2,7 @@ import fcntl
 import os
 from pathlib import Path
 import select
+import shlex
 import signal
 import socket
 import struct
@@ -292,6 +293,64 @@ class LauncherResizeTests(LauncherFixture):
                 pass
         # The startup send may already see 40x120; only the final size is certain.
         self.assertEqual(out.read_text().splitlines()[-1], "40 120")
+
+
+class LauncherKeyboardTests(LauncherFixture):
+    def test_control_keys_reach_firecracker_and_terminal_settings_are_restored(self):
+        for ixon, status in ((True, 0), (True, 7), (False, 0)):
+            with self.subTest(ixon=ixon, status=status):
+                master, slave = os.openpty()
+                ready = self.root / "keyboard-ready"
+                received = self.root / "keyboard-input"
+                ready.unlink(missing_ok=True)
+                received.unlink(missing_ok=True)
+                original = termios.tcgetattr(slave)
+                if ixon:
+                    original[0] |= termios.IXON
+                else:
+                    original[0] &= ~termios.IXON
+                termios.tcsetattr(slave, termios.TCSANOW, original)
+                # Firecracker's set_raw_mode only clears these local flags.
+                hook = """
+import os, pathlib, select, termios
+saved = termios.tcgetattr(0)
+raw = termios.tcgetattr(0)
+raw[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+termios.tcsetattr(0, termios.TCSANOW, raw)
+try:
+    pathlib.Path(os.environ["KEYBOARD_READY"]).touch()
+    data = b""
+    while len(data) < 3 and select.select([0], [], [], 2)[0]:
+        data += os.read(0, 3 - len(data))
+    pathlib.Path(os.environ["KEYBOARD_INPUT"]).write_bytes(data)
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, saved)
+"""
+                launcher = subprocess.Popen(
+                    ["bash", str(self.vm / "run.sh"), str(self.project), "true"],
+                    env=dict(
+                        self.env, QUIET="1", TEST_FC_STATUS=str(status),
+                        TEST_FC_LOG="", TEST_FC_WAIT="0",
+                        TEST_FC_HOOK="python3 -c " + shlex.quote(hook),
+                        KEYBOARD_READY=str(ready), KEYBOARD_INPUT=str(received),
+                    ),
+                    stdin=slave, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    start_new_session=True, preexec_fn=make_controlling_tty,
+                )
+                try:
+                    wait_for(lambda: ready.exists() or launcher.poll() is not None)
+                    self.assertIsNone(launcher.poll())
+                    os.write(master, b"\x11\x1b\x03")
+                    _, errors = launcher.communicate(timeout=10)
+                    self.assertEqual(launcher.returncode, status, errors.decode())
+                    self.assertEqual(received.read_bytes(), b"\x11\x1b\x03")
+                    self.assertEqual(termios.tcgetattr(slave), original)
+                finally:
+                    if launcher.poll() is None:
+                        os.killpg(launcher.pid, signal.SIGKILL)
+                        launcher.communicate()
+                    os.close(slave)
+                    os.close(master)
 
 
 if __name__ == "__main__":

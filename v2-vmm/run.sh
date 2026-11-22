@@ -418,6 +418,9 @@ tmark exported
 cleanup() {
   [ -n "${CLEANED_UP:-}" ] && return 0
   CLEANED_UP=1
+  if [ -n "${HOST_STTY:-}" ]; then
+    stty "${HOST_STTY}" <&3 || echo "Warning: could not restore host terminal settings." >&2
+  fi
   trap 'pdb_cancel 130' INT
   trap 'pdb_cancel 143' TERM
   nfs_unexport
@@ -677,6 +680,11 @@ say "    If a guest ever WEDGES and the console won't respond, from ANOTHER term
 say "        ${SCRIPT_DIR}/stop.sh ${TAP_INDEX}"
 git_guard_start "${WORK_REAL}"
 exec 3<&0
+# Firecracker's raw mode leaves IXON enabled, consuming Ctrl-Q/Ctrl-S on the host.
+if [ -t 3 ]; then
+  HOST_STTY=$(stty -g <&3) || die "could not read host terminal settings"
+  stty -ixon <&3 || die "could not disable host terminal flow control"
+fi
 # When QUIET, Firecracker's logger writes to ${FC_LOG} and its stderr to ${FC_ERR}
 # (separate files: the logger doesn't open in append mode, so sharing one file could
 # overwrite stderr output). Both are dumped if Firecracker exits non-zero.
