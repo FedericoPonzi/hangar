@@ -39,8 +39,11 @@ There are two ways to run it. The following is the same for both wrappers.
 - **Clipboard:** copying in the agent lands on your host clipboard through a
   one-way bridge (the sandbox can't read it). It needs `wl-clipboard` (Wayland) or
   `xclip`/`xsel` (X11) on the host; without it, copying is off.
-- **Versions:** `COPILOT_VERSION` (default `latest`) picks the Copilot CLI built
+- **Versions:** `COPILOT_VERSION` (default `1.0.112`) picks the Copilot CLI built
   into the image, or run `build.sh 1.2.3`.
+  Copilot and Codex (`0.169.0`) are pinned to stable releases at least seven days
+  old at the time of this update, rather than floating `latest`. These may be
+  older than an existing installation; Copilot's runtime self-updater is unchanged.
 - **Aliases:** e.g. `alias copilot-wrapper='/abs/path/to/copilot-wrapper/v1-docker/run.sh'`.
 
 ## v1-docker: in a Docker container

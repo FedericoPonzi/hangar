@@ -2,8 +2,8 @@
 # build.sh — build the toolchain + agent CLIs image (Copilot, Claude Code, Gemini
 # CLI, Codex) and export it into an ext4 root filesystem that Firecracker can boot.
 #
-#   ./build.sh                # latest Copilot CLI
-#   ./build.sh 1.2.3          # specific Copilot CLI version (others are latest)
+#   ./build.sh                # pinned build-time Copilot CLI
+#   ./build.sh 1.2.3          # specific Copilot CLI version
 #   ROOTFS_SIZE_MB=8192 ./build.sh
 #
 # Needs: docker and mkfs.ext4 (e2fsprogs). Builds the rootfs straight from a
@@ -13,7 +13,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 IMAGE_TAG=${IMAGE_TAG:-fponzi-copilot-v2}
-COPILOT_VERSION=${1:-${COPILOT_VERSION:-latest}}
+COPILOT_VERSION=${1:-${COPILOT_VERSION:-1.0.112}}
 ROOTFS=${ROOTFS:-"${SCRIPT_DIR}/rootfs.ext4"}
 ROOTFS_SIZE_MB=${ROOTFS_SIZE_MB:-6144}
 

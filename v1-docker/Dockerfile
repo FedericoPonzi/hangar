@@ -35,9 +35,9 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs/ \
   && chmod -R a+rw $RUSTUP_HOME $CARGO_HOME
 
 # Other agent CLIs (HARNESS=claude|gemini|codex in run.sh; see common/harness.sh).
-RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex
+RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex@0.169.0
 
-ARG COPILOT_VERSION=latest
+ARG COPILOT_VERSION=1.0.112
 RUN npm install -g @github/copilot@${COPILOT_VERSION}
 
 RUN userdel -r node 2>/dev/null || true \

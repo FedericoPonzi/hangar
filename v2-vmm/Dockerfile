@@ -44,7 +44,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
   && chmod -R a+rw $RUSTUP_HOME $CARGO_HOME
 
 # Other agent CLIs (HARNESS=claude|gemini|codex in run.sh; see common/harness.sh).
-RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex
+RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex@0.169.0
 
 # Make the system-wide Rust toolchain visible to login shells inside the VM
 # (the build-time ENV does not carry into the guest's interactive session).
@@ -63,7 +63,7 @@ RUN userdel -r node 2>/dev/null || true \
   && chown -R 1000:1000 /home/appuser
 
 # Keep Copilot's self-updater writable; vm-init remaps home ownership at boot.
-ARG COPILOT_VERSION=latest
+ARG COPILOT_VERSION=1.0.112
 RUN npm install -g --prefix /home/appuser/.local @github/copilot@${COPILOT_VERSION} \
   && chown -R appuser:appuser /home/appuser/.local \
   && ln -s /home/appuser/.local/bin/copilot /usr/local/bin/copilot
