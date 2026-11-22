@@ -11,7 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # netbase   -> /etc/protocols + /etc/services; without it mount.nfs fails with
 #              "Failed to find 'tcp' protocol" (getprotobyname can't resolve tcp)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl gpg git gosu ca-certificates netbase sudo \
+    curl gpg git gosu ca-certificates netbase sudo vim \
     iproute2 iputils-ping procps busybox util-linux rsync nfs-common adb \
     gcc g++ make libc6-dev linux-libc-dev libclang-dev pkg-config \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
@@ -46,9 +46,6 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 # Other agent CLIs (HARNESS=claude|gemini|codex in run.sh; see common/harness.sh).
 RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex
 
-ARG COPILOT_VERSION=latest
-RUN npm install -g @github/copilot@${COPILOT_VERSION}
-
 # Make the system-wide Rust toolchain visible to login shells inside the VM
 # (the build-time ENV does not carry into the guest's interactive session).
 RUN printf '%s\n' \
@@ -64,6 +61,12 @@ RUN userdel -r node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
   && mkdir -p /home/appuser/.copilot /home/appuser/.claude /home/appuser/.gemini /home/appuser/.codex \
   && chown -R 1000:1000 /home/appuser
+
+# Keep Copilot's self-updater writable; vm-init remaps home ownership at boot.
+ARG COPILOT_VERSION=latest
+RUN npm install -g --prefix /home/appuser/.local @github/copilot@${COPILOT_VERSION} \
+  && chown -R appuser:appuser /home/appuser/.local \
+  && ln -s /home/appuser/.local/bin/copilot /usr/local/bin/copilot
 
 # Allow the agent (running as the non-root appuser) to install packages on demand.
 # Least-privilege: passwordless sudo is restricted to apt/apt-get only. This file

@@ -49,6 +49,17 @@ and versions work as described in the [main README](../README.md).
 - `host.docker.internal` reaches services on your host, which must listen on
   `172.16.0.1` (or `0.0.0.0`).
 
+Copilot is installed under `/home/appuser/.local` so its self-updater can write
+without root permissions. To apply this to an existing image, run `./build.sh`
+on the host and restart your sessions. In-VM updates are discarded when the VM
+exits; rebuild the image to update the version used by future sessions.
+
+Vim is included for Copilot's **Ctrl+G** prompt editor (`vi` defaults to Vim).
+For an existing image, rebuild with `./build.sh` on the host and restart.
+To enable it in a running guest without restarting, run `sudo apt-get update`
+and `sudo apt-get install -y vim` inside the guest. This installation lasts only
+until the VM exits.
+
 ### LAN isolation (automatic)
 
 The host firewall blocks VM connections to private IPv4 networks (including
