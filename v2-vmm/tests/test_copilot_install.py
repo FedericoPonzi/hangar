@@ -7,14 +7,20 @@ import unittest
 
 from test_exit_status import VMM_DIR, LauncherFixture
 
+DOCKERFILE = VMM_DIR.parent / "common" / "Dockerfile"
+
 
 class CopilotInstallTests(unittest.TestCase):
+    def setUp(self):
+        _, _, self.stage = DOCKERFILE.read_text().replace("\\\n", "").partition(
+            "\nFROM toolchain AS v2\n"
+        )
+
     def test_guest_provides_copilots_fallback_editor(self):
-        dockerfile = (VMM_DIR / "Dockerfile").read_text().replace("\\\n", "")
         install = next(
-            line[4:] for line in dockerfile.splitlines()
+            line[4:] for line in self.stage.splitlines()
             if line.startswith("RUN apt-get update && apt-get install")
-        ).split("&& curl", 1)[0]
+        ).split("&& rm", 1)[0]
         with tempfile.TemporaryDirectory(prefix="vmm-editor-install-") as temp:
             bin_dir = Path(temp)
             LauncherFixture.write_command(bin_dir / "apt-get", """
@@ -45,9 +51,8 @@ done
             self.assertEqual(prompt.read_text(), "edited")
 
     def test_copilot_updates_inside_the_guest_home(self):
-        dockerfile = (VMM_DIR / "Dockerfile").read_text().replace("\\\n", "")
         install = next(
-            line[4:] for line in dockerfile.splitlines()
+            line[4:] for line in self.stage.splitlines()
             if line.startswith("RUN ") and "npm install" in line and "@github/copilot" in line
         )
         with tempfile.TemporaryDirectory(prefix="vmm-copilot-install-") as temp:

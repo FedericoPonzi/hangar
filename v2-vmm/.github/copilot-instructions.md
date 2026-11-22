@@ -15,7 +15,7 @@ for each run. Shared harness and clipboard helpers live in `../common/`.
   launches Firecracker, forwards the guest command's exit status, and cleans up.
 - `vm-init.sh` is PID 1 in the guest; it mounts filesystems, starts guest
   services, runs the requested command, and resets the VM on exit.
-- `Dockerfile` defines the guest toolchain and agent CLI packages.
+- `../common/Dockerfile` defines the shared toolchain and the `v2` guest target.
 - `build.sh` exports the Docker image to `rootfs.ext4`; `stamps.sh` tracks
   guest-baked inputs so stale images can be detected.
 - `install-firecracker.sh`, `setup-net.sh`, `setup-nfs.sh`, and their teardown
@@ -31,7 +31,7 @@ for each run. Shared harness and clipboard helpers live in `../common/`.
 - Keep changes focused and preserve the boundary between host setup and guest
   execution. Do not broaden privileged operations or expose host files beyond
   the selected project and agent configuration.
-- Changes to guest-baked inputs (including `Dockerfile` and `vm-init.sh`) may
+- Changes to guest-baked inputs (including `../common/Dockerfile` and `vm-init.sh`) may
   require rebuilding `rootfs.ext4`; ensure the input is covered by the stamp
   mechanism in `stamps.sh`.
 - Prefer the isolated regression suite for validation. From this directory,

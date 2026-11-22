@@ -16,7 +16,8 @@ VMM_DIR = Path(__file__).resolve().parents[1]
 # stamp (see build.sh).
 ROOTFS_SOURCES = (
     "vm-init.sh",
-    "Dockerfile",
+    "../common/Dockerfile",
+    "../.dockerignore",
     "winsize.py",
     "../common/clipboard/clip-shim",
     "../common/harness.sh",

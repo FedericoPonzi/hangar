@@ -35,7 +35,8 @@ There are two ways to run it. The following is the same for both wrappers.
   the host (e.g. `~/dev/copilot_config`, shown as `~/.copilot` in the sandbox).
   Change it with `AGENT_CONFIG_DIR`.
 - **Extra packages:** the agent can `sudo apt-get install` them, but they're gone
-  when the sandbox exits. Put permanent ones in the `Dockerfile` and rebuild.
+  when the sandbox exits. Put permanent ones in [`common/Dockerfile`](common/Dockerfile)
+  and rebuild.
 - **Clipboard:** copying in the agent lands on your host clipboard through a
   one-way bridge (the sandbox can't read it). It needs `wl-clipboard` (Wayland) or
   `xclip`/`xsel` (X11) on the host; without it, copying is off.

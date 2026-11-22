@@ -1,0 +1,4 @@
+**
+!common/Dockerfile
+!v1-docker/entrypoint.sh
+!v2-vmm/vm-init.sh

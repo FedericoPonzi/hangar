@@ -1,4 +1,4 @@
-FROM node:20-slim
+FROM node:20-slim AS toolchain
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -37,9 +37,6 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs/ \
 # Other agent CLIs (HARNESS=claude|gemini|codex in run.sh; see common/harness.sh).
 RUN npm install -g @anthropic-ai/claude-code @google/gemini-cli @openai/codex@0.169.0
 
-ARG COPILOT_VERSION=1.0.112
-RUN npm install -g @github/copilot@${COPILOT_VERSION}
-
 RUN userdel -r node 2>/dev/null || true \
   && groupdel node 2>/dev/null || true \
   && useradd --uid 1000 --create-home --shell /bin/bash appuser \
@@ -55,7 +52,34 @@ RUN printf '%s\n' 'appuser ALL=(root) NOPASSWD: /usr/bin/apt-get, /usr/bin/apt' 
 
 WORKDIR /work
 
-COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+ARG COPILOT_VERSION=1.0.112
+
+FROM toolchain AS v1
+
+RUN npm install -g @github/copilot@${COPILOT_VERSION}
+
+COPY --chmod=755 v1-docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["copilot", "--banner"]
+
+FROM toolchain AS v2
+
+# netbase supplies /etc/protocols and /etc/services for mount.nfs.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    netbase vim iproute2 iputils-ping procps busybox util-linux rsync nfs-common adb \
+  && rm -rf /var/lib/apt/lists/*
+
+# The build-time ENV does not carry into login shells in the exported rootfs.
+RUN printf '%s\n' \
+      'export RUSTUP_HOME=/usr/local/rustup' \
+      'export CARGO_HOME=/usr/local/cargo' \
+      'export PATH=/usr/local/cargo/bin:$PATH' \
+      > /etc/profile.d/rust.sh && chmod 644 /etc/profile.d/rust.sh
+
+# Keep Copilot's self-updater writable; vm-init remaps home ownership at boot.
+RUN npm install -g --prefix /home/appuser/.local @github/copilot@${COPILOT_VERSION} \
+  && chown -R appuser:appuser /home/appuser/.local \
+  && ln -s /home/appuser/.local/bin/copilot /usr/local/bin/copilot
+
+COPY --chmod=755 v2-vmm/vm-init.sh /sbin/vm-init

@@ -12,8 +12,9 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_DIR=$(dirname "${SCRIPT_DIR}")
 IMAGE_TAG=${IMAGE_TAG:-fponzi-copilot-v2}
-COPILOT_VERSION=${1:-${COPILOT_VERSION:-1.0.112}}
+COPILOT_VERSION=${1:-${COPILOT_VERSION:-}}
 ROOTFS=${ROOTFS:-"${SCRIPT_DIR}/rootfs.ext4"}
 ROOTFS_SIZE_MB=${ROOTFS_SIZE_MB:-6144}
 
@@ -23,17 +24,18 @@ SUDO=""
 command -v docker >/dev/null || { echo "docker is required" >&2; exit 1; }
 command -v mkfs.ext4 >/dev/null || { echo "mkfs.ext4 (e2fsprogs) is required" >&2; exit 1; }
 
-# Stamp the rootfs with a hash of the guest-baked inputs (ROOTFS_SOURCES in
-# stamps.sh). run.sh refuses to boot if this stamp doesn't match the
-# current sources — that catches the #1 footgun: editing vm-init.sh (or the
-# Dockerfile) but forgetting to re-run ./build.sh. Hashed before building so an
-# edit made mid-build leaves the result stale rather than wrongly current.
+# Hash before building so a guest input changed mid-build leaves the result
+# stale rather than marking it current.
 source "${SCRIPT_DIR}/stamps.sh"
 ROOTFS_STAMP=$(rootfs_stamp "${SCRIPT_DIR}")
 
-echo "==> Building image ${IMAGE_TAG} (copilot ${COPILOT_VERSION})"
-docker build --build-arg COPILOT_VERSION="${COPILOT_VERSION}" \
-  -t "${IMAGE_TAG}" "${SCRIPT_DIR}"
+BUILD_ARGS=()
+if [ -n "${COPILOT_VERSION}" ]; then
+  BUILD_ARGS+=(--build-arg "COPILOT_VERSION=${COPILOT_VERSION}")
+fi
+echo "==> Building image ${IMAGE_TAG} (copilot ${COPILOT_VERSION:-Dockerfile default})"
+docker build --file "${REPO_DIR}/common/Dockerfile" --target v2 \
+  "${BUILD_ARGS[@]}" -t "${IMAGE_TAG}" "${REPO_DIR}"
 
 # Build next to ROOTFS and rename into place at the end: the existing image stays
 # intact (and bootable) if the build fails, and launchers copying it mid-build

@@ -57,9 +57,11 @@ class HarnessTableTests(unittest.TestCase):
         self.assertEqual(load("bogus").returncode, 3)
 
     def test_rootfs_installs_every_harness(self):
-        dockerfile = (VMM_DIR / "Dockerfile").read_text()
+        dockerfile = (VMM_DIR.parent / "common" / "Dockerfile").read_text()
+        base, _, targets = dockerfile.partition("\nFROM toolchain AS v1\n")
+        _, _, v2 = targets.partition("\nFROM toolchain AS v2\n")
         for package, *_ in EXPECTED.values():
-            self.assertIn(package, dockerfile)
+            self.assertIn(package, base + v2)
 
 
 class LauncherHarnessTests(LauncherFixture):

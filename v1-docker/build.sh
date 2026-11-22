@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 IMAGE_TAG=fponzi-copilot
-COPILOT_VERSION=${1:-${COPILOT_VERSION:-1.0.112}}
+COPILOT_VERSION=${1:-${COPILOT_VERSION:-}}
+BUILD_ARGS=()
+if [ -n "${COPILOT_VERSION}" ]; then
+  BUILD_ARGS+=(--build-arg "COPILOT_VERSION=${COPILOT_VERSION}")
+fi
 
-docker build --build-arg COPILOT_VERSION="${COPILOT_VERSION}" \
-  -t "${IMAGE_TAG}" "${SCRIPT_DIR}"
+docker build --file "${REPO_DIR}/common/Dockerfile" --target v1 \
+  "${BUILD_ARGS[@]}" -t "${IMAGE_TAG}" "${REPO_DIR}"

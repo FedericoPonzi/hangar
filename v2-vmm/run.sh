@@ -235,7 +235,7 @@ ensure_prereqs() {
     echo "==> rootfs.ext4 missing — building it (./build.sh; this takes a few minutes)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   elif [ "${have_stamp}" != "${EXPECTED_STAMP}" ]; then
-    echo "==> rootfs.ext4 is stale (vm-init.sh/Dockerfile/winsize.py/clip-shim/harness.sh changed) — rebuilding (./build.sh)"
+    echo "==> rootfs.ext4 is stale (guest build inputs changed) — rebuilding (./build.sh)"
     "${SCRIPT_DIR}/build.sh" || die "build.sh failed."
   fi
   # 3. Host networking: bridge + tap pool (gone after each host reboot).
@@ -282,14 +282,12 @@ fi
 # --- Preconditions ---------------------------------------------------------
 [ -f "${ROOTFS}" ]   || die "rootfs not found (${ROOTFS}). Run ./build.sh first."
 # Refuse to boot a stale rootfs. build.sh stamps rootfs.ext4 with a hash of the
-# guest-baked sources (vm-init.sh, Dockerfile, winsize.py, clip-shim, harness.sh); if you changed any and did
-# not rebuild, the boot would silently use the OLD guest init. (Auto-setup above
-# normally rebuilds for you; this guards the NO_AUTO_SETUP path.)
+# guest build inputs. Auto-setup normally rebuilds it; this guards NO_AUTO_SETUP.
 ROOTFS_STAMP_FILE="${ROOTFS}.buildinfo"
 if [ ! -f "${ROOTFS_STAMP_FILE}" ]; then
   die "rootfs.ext4 has no build stamp — it was built by an older build.sh. Rebuild it: ./build.sh"
 elif [ "$(cat "${ROOTFS_STAMP_FILE}" 2>/dev/null)" != "${EXPECTED_STAMP}" ]; then
-  die "rootfs.ext4 is STALE: vm-init.sh, the Dockerfile, winsize.py, clip-shim or harness.sh changed since it was built. Rebuild it: ./build.sh"
+  die "rootfs.ext4 is STALE: guest build inputs changed since it was built. Rebuild it: ./build.sh"
 fi
 [ -f "${KERNEL}" ]   || die "kernel not found (${KERNEL}). Run ./install-firecracker.sh."
 [ -x "${FC_BIN}" ]   || die "firecracker binary not found (${FC_BIN}). Run ./install-firecracker.sh."

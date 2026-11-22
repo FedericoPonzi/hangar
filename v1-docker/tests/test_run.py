@@ -176,9 +176,41 @@ class RunTests(unittest.TestCase):
         self.assertIn(".git/hooks/post-checkout", result.stderr)
 
     def test_image_installs_every_harness(self):
-        dockerfile = (V1_DIR / "Dockerfile").read_text()
+        dockerfile = (V1_DIR.parent / "common" / "Dockerfile").read_text()
+        v1, _, _ = dockerfile.partition("\nFROM toolchain AS v2\n")
         for package in PACKAGES:
-            self.assertIn(package, dockerfile)
+            self.assertIn(package, v1)
+
+    def test_build_selects_v1_and_preserves_version_override(self):
+        repo = V1_DIR.parent
+        for args, env, version in (
+            ([], {}, None),
+            ([], {"COPILOT_VERSION": "1.2.3"}, "1.2.3"),
+            (["2.3.4"], {"COPILOT_VERSION": "1.2.3"}, "2.3.4"),
+        ):
+            with self.subTest(args=args, env=env):
+                result = subprocess.run(
+                    ["/bin/bash", str(V1_DIR / "build.sh"), *args],
+                    cwd=self.root,
+                    env=dict(self.env, **env),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                argv = self.docker_argv()
+                self.assertEqual(argv[0], "build")
+                self.assertEqual(Path(argv[-1]).resolve(), repo)
+                for option, value in (
+                    ("--file", str(repo / "common/Dockerfile")),
+                    ("--target", "v1"),
+                    ("-t", "fponzi-copilot"),
+                ):
+                    self.assertEqual(argv[argv.index(option) + 1], value)
+                if version is None:
+                    self.assertNotIn("--build-arg", argv)
+                else:
+                    self.assertEqual(argv[argv.index("--build-arg") + 1], f"COPILOT_VERSION={version}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -36,6 +35,7 @@ class BuildTests(unittest.TestCase):
             bin_dir / "docker",
             """
 case "$1" in
+  build) printf '%s\\0' "$@" > "$TEST_DOCKER_ARGV" ;;
   create) echo cid ;;
   export) cat "$TEST_IMAGE_TAR" ;;
 esac
@@ -58,6 +58,7 @@ printf NEW > "$target"
         self.env = dict(
             os.environ,
             PATH=f"{bin_dir}:{os.environ['PATH']}",
+            TEST_DOCKER_ARGV=str(self.root / "docker-argv"),
             TEST_IMAGE_TAR=str(self.image_tar),
             ROOTFS_SIZE_MB="1",
             TEST_ROOTFS=str(self.rootfs),
@@ -66,10 +67,13 @@ printf NEW > "$target"
             TEST_STAGED_SHIM=str(self.root / "staged-shim"),
             TEST_STAGED_HARNESS=str(self.root / "staged-harness"),
         )
+        self.env.pop("IMAGE_TAG", None)
+        self.env.pop("COPILOT_VERSION", None)
 
-    def build(self, **extra):
+    def build(self, *args, **extra):
         return subprocess.run(
-            ["bash", str(self.vm / "build.sh")],
+            ["bash", str(self.vm / "build.sh"), *args],
+            cwd=self.root,
             env=dict(self.env, **extra),
             capture_output=True,
             text=True,
@@ -111,6 +115,35 @@ printf NEW > "$target"
             (self.root / "staged-harness").read_bytes(),
             (VMM_DIR / "../common/harness.sh").read_bytes(),
         )
+
+    def test_build_selects_v2_and_preserves_version_override(self):
+        result = self.build("2.3.4", COPILOT_VERSION="1.2.3")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = (self.root / "docker-argv").read_bytes().decode().split("\0")[:-1]
+        self.assertEqual(argv[0], "build")
+        self.assertEqual(Path(argv[-1]).resolve(), self.root)
+        for option, value in (
+            ("--file", str(self.root / "common/Dockerfile")),
+            ("--target", "v2"),
+            ("--build-arg", "COPILOT_VERSION=2.3.4"),
+            ("-t", "fponzi-copilot-v2"),
+        ):
+            self.assertEqual(argv[argv.index(option) + 1], value)
+
+    def test_shared_dockerfile_change_invalidates_rootfs_stamp(self):
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        dockerfile = self.root / "common/Dockerfile"
+        with dockerfile.open("a") as f:
+            f.write("\n# A newer toolchain\n")
+        result = subprocess.run(
+            ["bash", "-ec", 'source "$1/stamps.sh"; rootfs_stamp "$1"', "stamp", str(self.vm)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.stdout, self.stamp_file.read_text())
 
 
 if __name__ == "__main__":
