@@ -23,6 +23,15 @@ class RootfsOverlayTests(LauncherFixture):
             files[Path(path).name] = int(size)
         return config, files
 
+    def test_default_cpu_count_is_six(self):
+        self.env.pop("VCPUS", None)
+        config, _ = self.boot()
+        self.assertEqual(config["machine-config"]["vcpu_count"], 6)
+
+    def test_cpu_override_is_preserved(self):
+        config, _ = self.boot(VCPUS="4")
+        self.assertEqual(config["machine-config"]["vcpu_count"], 4)
+
     def test_default_memory_is_eight_gib(self):
         self.env.pop("MEM_MIB", None)
         config, _ = self.boot()
