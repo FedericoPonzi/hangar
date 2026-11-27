@@ -1,8 +1,11 @@
+from contextlib import contextmanager
 import os
+import runpy
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 GUARD = Path(__file__).resolve().parents[1] / "git-guard.py"
 
@@ -41,6 +44,64 @@ class GitGuardTests(unittest.TestCase):
 
     def test_nothing_changed_is_silent(self):
         self.assertEqual(self.session(lambda: (self.repo / "x").write_text("x")), "")
+
+    def test_scan_does_not_probe_missing_git_entries_in_every_directory(self):
+        for i in range(20):
+            (self.repo / "src" / str(i)).mkdir(parents=True)
+        module = runpy.run_path(str(GUARD))
+        with mock.patch.object(os.path, "islink", wraps=os.path.islink) as islink, \
+                mock.patch.object(os.path, "isfile", wraps=os.path.isfile) as isfile, \
+                mock.patch.object(os.path, "isdir", wraps=os.path.isdir) as isdir:
+            found = module["scan"](str(self.project))
+        self.assertIn("repo/.git/config", found)
+        for probe in (islink, isfile, isdir):
+            missing = [call.args[0] for call in probe.call_args_list
+                       if str(call.args[0]).endswith("/.git")
+                       and call.args[0] != str(self.git_dir)]
+            self.assertEqual(missing, [])
+
+    def test_scan_uses_directory_entry_types_without_per_file_path_probes(self):
+        objects = self.git_dir / "objects" / "ab"
+        objects.mkdir(parents=True)
+        for i in range(20):
+            (objects / str(i)).write_text("object")
+        (objects / "redirect").symlink_to("/tmp/elsewhere")
+        (self.git_dir / "hooks" / "pre-commit").write_text("hook")
+        module = runpy.run_path(str(GUARD))
+        with mock.patch.object(os.path, "islink", wraps=os.path.islink) as islink, \
+                mock.patch.object(os.path, "isfile", wraps=os.path.isfile) as isfile, \
+                mock.patch.object(os.path, "isdir", wraps=os.path.isdir) as isdir:
+            found = module["scan"](str(self.project))
+        self.assertIn("repo/.git/config", found)
+        self.assertEqual(found["repo/.git/hooks/pre-commit"], "hook")
+        self.assertEqual(found["repo/.git/objects/ab/redirect"], "symlink -> /tmp/elsewhere")
+        for probe in (islink, isfile, isdir):
+            self.assertEqual(probe.call_count, 0)
+
+    def test_directory_replaced_by_symlink_after_listing_is_not_followed(self):
+        child = self.project / "child"
+        child.mkdir()
+        external = self.project.parent / "external"
+        self.make_repo(external)
+        original = os.scandir
+        replaced = False
+
+        @contextmanager
+        def replace_after_listing(path):
+            nonlocal replaced
+            with original(path) as entries:
+                yield entries
+            if not replaced:
+                child.rename(self.project.parent / "old-child")
+                child.symlink_to(external, target_is_directory=True)
+                replaced = True
+
+        module = runpy.run_path(str(GUARD))
+        with mock.patch.object(os, "scandir", side_effect=replace_after_listing):
+            found = module["scan"](str(self.project))
+        self.assertTrue(replaced)
+        self.assertIn("repo/.git/config", found)
+        self.assertFalse(any(p.startswith("child/") for p in found))
 
     def test_config_change_is_shown_as_a_diff(self):
         def change():

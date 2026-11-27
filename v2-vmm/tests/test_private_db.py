@@ -185,6 +185,37 @@ class PrivateDbTests(LauncherFixture):
             self.interrupt_launcher(signal.SIGINT, "Waiting for session history recovery lock")
         self.assertEqual(self.leftovers(), [])
 
+    def test_cancelling_a_pending_git_snapshot_is_prompt_and_stops_before_boot(self):
+        guard = self.vm.parent / "common" / "git-guard.py"
+        guard.write_text("""
+import sys, time
+if sys.argv[1] == "snapshot":
+    print("waiting for git snapshot", file=sys.stderr, flush=True)
+    time.sleep(60)
+else:
+    sys.exit("git snapshot was interrupted")
+""")
+        self.env["TEST_FC_HOOK"] = 'touch "$TEST_CONFIG/booted"'
+        self.interrupt_launcher(signal.SIGINT, "waiting for git snapshot")
+        self.assertFalse((self.config / "booted").exists())
+        self.assertEqual(self.turns(), [("host", "from the host")])
+
+    def test_cancellation_before_snapshot_pid_registration_still_stops_the_child(self):
+        common = self.vm.parent / "common"
+        project = common / "project.sh"
+        project.write_text(project.read_text().replace(
+            "GIT_GUARD_PID=$!", 'kill -INT "$$"; GIT_GUARD_PID=$!'))
+        (common / "git-guard.py").write_text("""
+import os, pathlib, sys, time
+if sys.argv[1] == "snapshot":
+    time.sleep(1)
+    pathlib.Path(os.environ["TEST_CONFIG"], "snapshot-was-not-cancelled").touch()
+""")
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertFalse((self.config / "snapshot-was-not-cancelled").exists())
+        self.assert_cleaned_up()
+
     def close_progress_pipe_during_exit(self, cancel=False):
         self.env["TEST_FC_HOOK"] = GUEST_WRITES
         env = dict(self.env, TEST_FC_STATUS="0", TEST_FC_LOG="", TEST_FC_WAIT="0", QUIET="1")

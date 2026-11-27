@@ -68,6 +68,7 @@ worktree_cleanup() {
 # git hooks or config in PROJECT (see git-guard.py). GIT_GUARD=0 turns it off.
 GIT_GUARD_STATE=""
 GIT_GUARD_PROJECT=""
+GIT_GUARD_PID=""
 git_guard_start() {
   [ "${GIT_GUARD:-1}" != 0 ] || return 0
   if ! command -v python3 >/dev/null 2>&1; then
@@ -76,11 +77,27 @@ git_guard_start() {
   fi
   GIT_GUARD_STATE=$(mktemp -d "${TMPDIR:-/tmp}/git-guard.XXXXXX") || return 0
   GIT_GUARD_PROJECT=$1
-  python3 "${PROJECT_SH_DIR}/git-guard.py" snapshot "${GIT_GUARD_PROJECT}" "${GIT_GUARD_STATE}"
+  if [ "${2:-}" = async ]; then
+    python3 "${PROJECT_SH_DIR}/git-guard.py" snapshot "${GIT_GUARD_PROJECT}" "${GIT_GUARD_STATE}" &
+    GIT_GUARD_PID=$!
+  else
+    python3 "${PROJECT_SH_DIR}/git-guard.py" snapshot "${GIT_GUARD_PROJECT}" "${GIT_GUARD_STATE}"
+  fi
+}
+git_guard_wait() {
+  local rc=0
+  [ -n "${GIT_GUARD_PID}" ] || return 0
+  while kill -0 "${GIT_GUARD_PID}" 2>/dev/null; do
+    wait "${GIT_GUARD_PID}" || true
+  done
+  wait "${GIT_GUARD_PID}" || rc=$?
+  GIT_GUARD_PID=""
+  return "${rc}"
 }
 # Fails if .git changed or wasn't checked.
 git_guard_finish() {
   local rc=0
+  git_guard_wait || rc=1
   [ -n "${GIT_GUARD_STATE}" ] || return 1
   python3 "${PROJECT_SH_DIR}/git-guard.py" check "${GIT_GUARD_PROJECT}" "${GIT_GUARD_STATE}" || rc=1
   rm -rf "${GIT_GUARD_STATE}"

@@ -416,12 +416,14 @@ tmark exported
 cleanup() {
   [ -n "${CLEANED_UP:-}" ] && return 0
   CLEANED_UP=1
+  local project_pid=""
   if [ -n "${HOST_STTY:-}" ]; then
     stty "${HOST_STTY}" <&3 || echo "Warning: could not restore host terminal settings." >&2
   fi
   trap 'pdb_cancel 130' INT
   trap 'pdb_cancel 143' TERM
   nfs_unexport
+  tmark unexported
   # Remove our own pid + starting markers BEFORE the idle check so we don't count
   # ourselves as a still-running/launching VM. Then, if we were the last VM, tear
   # down NFS + networking (while the sudo keepalive is still alive so sudo -n works).
@@ -437,14 +439,26 @@ cleanup() {
     kill "${CLIP_PID}" 2>/dev/null || true
     wait "${CLIP_PID}" 2>/dev/null || true
   fi
-  pdb_finish
+  tmark helpers-stopped
+  git_guard_wait || echo "Warning: the .git snapshot did not finish successfully." >&2
   # Only once the VM is gone: it could still be changing the repo.
   if [ -z "${FC_PID:-}" ] || ! kill -0 "${FC_PID}" 2>/dev/null; then
-    project_finish
+    project_finish &
+    project_pid=$!
   elif [ -n "${GIT_GUARD_STATE}" ]; then
     echo "Warning: the VM is still running; .git changes in ${WORK_REAL} were not checked." >&2
     rm -rf "${GIT_GUARD_STATE}"
   fi
+  pdb_finish
+  tmark history-saved
+  if [ -n "${project_pid}" ]; then
+    while kill -0 "${project_pid}" 2>/dev/null; do
+      wait "${project_pid}" || true
+    done
+    wait "${project_pid}" || echo "Warning: project cleanup did not finish successfully." >&2
+    GIT_GUARD_STATE=""
+  fi
+  tmark project-finished
   rm -rf "${RUN_DIR}"
   tmark cleaned-up
   timing_report
@@ -474,6 +488,7 @@ pdb_cancel() {
     PDB_CANCEL_RC=$1
     pdb_report "==> Cancelling session history operation; unmerged copies will be kept."
   fi
+  [ -z "${GIT_GUARD_PID}" ] || kill -TERM "${GIT_GUARD_PID}" 2>/dev/null || true
   [ -z "${PDB_PID}" ] || kill -TERM "${PDB_PID}" 2>/dev/null || true
 }
 pdb_task() {
@@ -556,6 +571,12 @@ pdb_finish() {
     pdb_report "Warning: this VM's ${HARNESS} session history was kept in ${PDB_DIR}; the next launch retries the merge."
   fi
 }
+tmark git-guard-start
+git_guard_start "${WORK_REAL}" async
+if [ -n "${PDB_CANCEL_RC}" ]; then
+  pdb_cancel "${PDB_CANCEL_RC}"
+  exit "${PDB_CANCEL_RC}"
+fi
 if [ "${#HARNESS_SQLITE[@]}" -gt 0 ]; then
   command -v python3 >/dev/null 2>&1 \
     || die "python3 is required: it keeps ${HARNESS}'s session database safe when VMs run in parallel."
@@ -565,7 +586,9 @@ if [ "${#HARNESS_SQLITE[@]}" -gt 0 ]; then
   exec {PDB_ROOT_FD}>"${PDB_ROOT}/lock"
   pdb_report "==> Waiting for session history recovery lock"
   pdb_task flock "${PDB_ROOT_FD}" || exit "${PDB_CANCEL_RC:-1}"
+  tmark history-lock
   pdb_recover || exit "${PDB_CANCEL_RC:-1}"
+  tmark history-recovered
   [ -z "${PDB_CANCEL_RC}" ] || exit "${PDB_CANCEL_RC}"
   PDB_DIR=$(mktemp -d "${PDB_ROOT}/run.XXXXXX") || die "cannot create a run dir in '${PDB_ROOT}'."
   # Held for the whole run, and inherited by Firecracker on purpose.
@@ -580,8 +603,8 @@ if [ "${#HARNESS_SQLITE[@]}" -gt 0 ]; then
     [ -z "${PDB_CANCEL_RC}" ] || exit "${PDB_CANCEL_RC}"
   done
   PDB_READY=1
+  tmark history-copied
 fi
-trap - INT TERM
 
 # --- Per-instance scratch disk ---------------------------------------------
 # Every VM boots the SHARED rootfs.ext4 read-only (no per-run copy) and vm-init.sh
@@ -676,7 +699,10 @@ say "==> Booting microVM (${VCPUS} vCPU, ${MEM_MIB} MiB). Exit the guest (or let
 say "    command finish) to return — the VM reboots and Firecracker exits cleanly."
 say "    If a guest ever WEDGES and the console won't respond, from ANOTHER terminal run:"
 say "        ${SCRIPT_DIR}/stop.sh ${TAP_INDEX}"
-git_guard_start "${WORK_REAL}"
+git_guard_wait
+tmark git-guard-ready
+[ -z "${PDB_CANCEL_RC}" ] || exit "${PDB_CANCEL_RC}"
+trap - INT TERM
 exec 3<&0
 # Firecracker's raw mode leaves IXON enabled, consuming Ctrl-Q/Ctrl-S on the host.
 if [ -t 3 ]; then

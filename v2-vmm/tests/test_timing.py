@@ -44,8 +44,10 @@ class LauncherTimingTests(LauncherFixture):
         phases = [l.split()[-1] for l in lines]
         self.assertEqual(
             phases,
-            ["start", "exported", "disks", "firecracker", "init", "nfs-config",
-             "agent-exit", "exited", "cleaned-up"],
+            ["start", "exported", "git-guard-start", "history-lock", "history-recovered", "history-copied",
+             "disks", "git-guard-ready", "firecracker", "init", "nfs-config",
+             "agent-exit", "exited", "unexported", "helpers-stopped", "history-saved",
+             "project-finished", "cleaned-up"],
             lines,
         )
         times = [float(l.split()[2].lstrip("~").rstrip("s")) for l in lines]
@@ -76,8 +78,63 @@ class LauncherTimingTests(LauncherFixture):
         result = self.run_launcher(3, 1, "")
         self.assertEqual(result.returncode, 3, result.stderr)
         phases = [l.split()[-1] for l in self.timing_lines(result.stderr)]
-        self.assertEqual(phases[-2:], ["exited", "cleaned-up"])
+        self.assertEqual(phases[-6:], [
+            "exited", "unexported", "helpers-stopped", "history-saved",
+            "project-finished", "cleaned-up"])
         self.assertNotIn("init", phases)
+
+    def test_git_guard_overlaps_history_work_but_finishes_before_boot(self):
+        markers = self.root / "markers"
+        markers.mkdir()
+        self.env["TEST_GUARD_MARKERS"] = str(markers)
+        common = self.vm.parent / "common"
+        guard = common / "git-guard.py"
+        guard_impl = self.root / "guard-impl.py"
+        guard_impl.write_text(guard.read_text())
+        db = self.vm / "session-db.py"
+        db_impl = self.root / "db-impl.py"
+        db_impl.write_text(db.read_text())
+        barrier = """
+import os, pathlib, runpy, sys, time
+markers = pathlib.Path(os.environ["TEST_GUARD_MARKERS"])
+def wait_for(name):
+    deadline = time.monotonic() + 5
+    while not (markers / name).exists():
+        if time.monotonic() > deadline:
+            sys.exit("operations did not overlap: " + name)
+        time.sleep(0.01)
+"""
+        guard.write_text(barrier + f"""
+action = sys.argv[1]
+(markers / ("guard-copy" if action == "snapshot" else "guard-check")).touch()
+wait_for("db-copy" if action == "snapshot" else "db-merge")
+rc = runpy.run_path({str(guard_impl)!r})["main"](sys.argv)
+if action == "snapshot" and rc == 0:
+    (markers / "snapshot-done").touch()
+sys.exit(rc)
+""")
+        db.write_text(barrier + f"""
+action = sys.argv[1]
+(markers / ("db-copy" if action == "snapshot" else "db-merge")).touch()
+wait_for("guard-copy" if action == "snapshot" else "guard-check")
+os._exit(runpy.run_path({str(db_impl)!r})["main"](sys.argv[1:]))
+""")
+        self.env["TEST_FC_HOOK"] = '[ -f "$TEST_GUARD_MARKERS/snapshot-done" ] || exit 96'
+        result = self.run_launcher(0, 1, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("operations did not overlap", result.stderr)
+        self.assertNotIn("kept", result.stderr)
+        self.assert_cleaned_up()
+
+    def test_failed_git_guard_snapshot_stops_before_boot(self):
+        guard = self.vm.parent / "common" / "git-guard.py"
+        guard.write_text("import sys\nsys.exit('guard snapshot failed')\n")
+        self.env["TEST_FC_HOOK"] = 'touch "$HOME/booted"'
+        result = self.run_launcher(0, 1, "")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("guard snapshot failed", result.stderr)
+        self.assertFalse((self.root / "booted").exists())
+        self.assert_cleaned_up()
 
 
 class GuestTimingTests(unittest.TestCase):

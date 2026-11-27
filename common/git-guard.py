@@ -12,6 +12,7 @@ that subdirectory.
 check exits 0 if nothing changed, 1 if it warned or couldn't check.
 """
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -49,28 +50,61 @@ def read(path):
     return head.decode("utf-8", "replace")
 
 
+def walk(root, skip=()):
+    # DirEntry caches readdir file types; path-based probes add NFS round trips.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    pending = [(root, os.open(root, flags), None)]
+    try:
+        while pending:
+            top, fd, children = pending[-1]
+            if children is None:
+                with os.scandir(fd) as directory:
+                    entries = list(directory)
+                pending[-1] = (top, fd, iter(e for e in entries
+                                           if e.name not in skip and e.is_dir(follow_symlinks=False)))
+                yield top, entries
+                continue
+            entry = next(children, None)
+            if entry is None:
+                pending.pop()
+                os.close(fd)
+                continue
+            try:
+                # Anchor descent to the parent even if it is renamed; reject replacement symlinks.
+                child_fd = os.open(entry.name, flags, dir_fd=fd)
+            except OSError as e:
+                if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    continue
+                raise
+            pending.append((os.path.join(top, entry.name), child_fd, None))
+    finally:
+        for _, fd, _ in pending:
+            os.close(fd)
+
+
 def watched(git_dir):
     """Files in a .git directory that make git run commands, or point it elsewhere."""
     files = []
-    for top, dirs, names in os.walk(git_dir):
+    for top, entries in walk(git_dir):
         in_hooks = "hooks" in os.path.relpath(top, git_dir).split(os.sep)
-        for n in dirs + names:
-            path = os.path.join(top, n)
-            if os.path.islink(path) or n in names and (
-                    n in GIT_FILES if not in_hooks else not n.endswith(".sample")):
-                files.append(path)
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_dir(follow_symlinks=False) and (
+                    entry.name in GIT_FILES if not in_hooks else not entry.name.endswith(".sample")):
+                files.append(os.path.join(top, entry.name))
     return files
 
 
 def scan(project):
     """{relative path: content} for every watched file, plus each .git itself."""
     found = {}
-    for top, dirs, names in os.walk(project):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and d != ".git"]
-        path = os.path.join(top, ".git")
-        if os.path.islink(path) or os.path.isfile(path):
+    for top, entries in walk(project, SKIP_DIRS | {".git"}):
+        entry = next((e for e in entries if e.name == ".git"), None)
+        if entry is None:
+            continue
+        path = os.path.join(top, entry.name)
+        if entry.is_symlink() or entry.is_file(follow_symlinks=False):
             found[os.path.relpath(path, project)] = "gitfile: " + read(path).strip()
-        elif os.path.isdir(path):
+        elif entry.is_dir(follow_symlinks=False):
             found[os.path.relpath(path, project)] = "repository"
             for f in watched(path):
                 found[os.path.relpath(f, project)] = read(f)
