@@ -65,7 +65,7 @@ fi
 if [ ! -e /dev/kvm ]; then
   echo "WARNING: /dev/kvm not found. Firecracker requires KVM to boot a VM." >&2
   echo "         (You can still download the binaries, but run.sh will fail." >&2
-  echo "          See the README 'Prerequisites' section.)" >&2
+  echo "          See the README 'Requirements' section.)" >&2
 elif [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
   echo "WARNING: /dev/kvm exists but is not read/writable by you." >&2
   echo "         Add yourself to the 'kvm' group: sudo usermod -aG kvm \$USER" >&2

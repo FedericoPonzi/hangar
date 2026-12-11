@@ -1,103 +1,57 @@
-# Godot + Copilot CLI Integration (v1 / Docker)
+# Godot MCP for v1-docker
 
-Use the containerized Copilot CLI to work on Godot projects with full MCP
-integration — Copilot can launch the editor, run scenes, check for errors,
-and manage your project through the Godot MCP server.
+Lets Copilot in the container launch the Godot editor, run scenes, read debug
+output and edit scenes through a Godot MCP server on the host.
 
-## Quick Start
+## Setup
 
-All commands below run from the repository root. Install Node.js >= 18 with npm
-and Godot on the host, and complete the [Docker setup](../../../v1-docker/README.md)
-first. See the [Godot overview](../README.md) before switching runtime variants.
+Install Node.js >= 18 with npm and Godot on the host, and set up
+[v1-docker](../../../v1-docker/README.md). From the repository root:
 
 ```bash
-# 1. One-time setup: install deps and register the MCP server with Copilot
-./mcps/godot/v1-docker/install-mcp.sh
-
-# 2. Start the MCP server (leave running while you use Copilot)
-./mcps/godot/v1-docker/start-mcp.sh       # defaults to /opt/godot/godot (or `godot` on PATH)
-# ./mcps/godot/v1-docker/start-mcp.sh /custom/path
-# Note: this does NOT open Godot. Copilot launches it on demand via the
-# `launch_editor` / `run_project` MCP tools.
-
-# 3. In another terminal, run Copilot with your Godot project
-./v1-docker/run.sh ~/dev/my-godot-project
+./mcps/godot/v1-docker/install-mcp.sh     # once: install deps, register the server with Copilot
+./mcps/godot/v1-docker/start-mcp.sh       # leave running; uses `godot` on PATH, else /opt/godot/godot
+./v1-docker/run.sh ~/dev/my-godot-project # in another terminal
 ```
 
-That's it. Copilot now has the Godot MCP tools available.
+`start-mcp.sh` doesn't open Godot; Copilot launches it when needed. Pass a
+different Godot path as its argument or via `GODOT_PATH`.
 
-## Architecture
-
-```
+```text
 HOST                                   CONTAINER
-┌────────────────────────────┐        ┌──────────────────────┐
-│ Godot Engine               │        │ Copilot CLI          │
-│   ▲                        │        │   │                  │
-│   │ stdio (per session)    │        │   │ HTTP client      │
-│ godot-mcp                  │        │   ▼                  │
-│   ▲                        │        │ mcp-config.json      │
-│   │ stdio                  │◄───────│  → host.docker.      │
-│ supergateway (:4873)       │  HTTP  │    internal:4873/mcp │
-│   Streamable HTTP, stateful│        │                      │
-└────────────────────────────┘        └──────────────────────┘
+godot-mcp ◄─stdio─ supergateway:4873 ◄──HTTP── Copilot (host.docker.internal:4873/mcp)
 ```
 
-`supergateway` runs in stateful Streamable HTTP mode and spawns a fresh
-`godot-mcp` stdio child per client session, so multiple Copilot containers
-can connect concurrently.
+`supergateway` starts a `godot-mcp` per client session, so several containers
+can connect at once.
 
-## Optional: Copilot Instructions
-
-Copy the GDScript style template into your project for better suggestions:
+Optionally copy the GDScript conventions into your project:
 
 ```bash
 mkdir -p ~/dev/my-godot-project/.github
-cp mcps/godot/v1-docker/copilot-instructions.md ~/dev/my-godot-project/.github/copilot-instructions.md
+cp mcps/godot/v1-docker/copilot-instructions.md ~/dev/my-godot-project/.github/
 ```
 
-## Files
+## Tools
 
-| File | Description |
-|------|-------------|
-| `install-mcp.sh` | Installs deps and registers the `godot` MCP server in `~/dev/copilot_config/mcp-config.json` |
-| `start-mcp.sh` | Starts the MCP server on the host (Streamable HTTP, stateful) |
-| `mcp-config.json` | Reference MCP config (auto-merged by `install-mcp.sh`) |
-| `copilot-instructions.md` | GDScript coding conventions template |
+`launch_editor`, `run_project`, `get_debug_output`, `stop_project`,
+`get_godot_version`, `list_projects`, `get_project_info`, `create_scene`,
+`add_node`, `load_sprite`, `save_scene`.
 
-## Available MCP Tools
+## Settings
 
-Once connected, Copilot has access to:
-
-- **launch_editor** — Open the Godot editor for a project
-- **run_project** — Execute a project in debug mode
-- **get_debug_output** — Capture console output and errors
-- **stop_project** — Stop a running project
-- **get_godot_version** — Check installed Godot version
-- **list_projects** — Find Godot projects in a directory
-- **get_project_info** — Analyze project structure
-- **create_scene** — Create new scenes
-- **add_node** — Add nodes to scenes
-- **load_sprite** — Load textures into Sprite2D nodes
-- **save_scene** — Save scenes
-
-## Configuration
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `GODOT_PATH` | `/opt/godot/godot` (or `godot` on PATH) | Path to Godot executable |
-| `MCP_PORT` | `4873` | Port for the Streamable HTTP endpoint |
-| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Where `install-mcp.sh` writes the config |
+| Variable | Default | |
+|----------|---------|-|
+| `GODOT_PATH` | `godot` on PATH, else `/opt/godot/godot` | Godot executable |
+| `MCP_PORT` | `4873` | Server port |
+| `HOST_COPILOT_HOME` | `~/dev/copilot_config` | Config the installer writes to |
 
 ## Troubleshooting
 
-**"Connection refused" from Copilot**
-Make sure `start-mcp.sh` is still running on the host. Test from the host:
-`curl -i -X POST http://localhost:4873/mcp -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}'`
-
-**Godot not found**
-Pass the path explicitly: `./mcps/godot/v1-docker/start-mcp.sh /opt/godot/godot`
-
-**MCP tools not showing up in Copilot**
-Check that `~/dev/copilot_config/mcp-config.json` contains a `godot` entry
-under `mcpServers`. Re-run `./mcps/godot/v1-docker/install-mcp.sh` if not. Restart the Copilot
-session after changes.
+- **Tools don't show up:** check that `~/dev/copilot_config/mcp-config.json`
+  has a `godot` entry under `mcpServers`; rerun `install-mcp.sh`, then start a
+  new Copilot session.
+- **Connection refused:** make sure `start-mcp.sh` is still running. From the
+  host, `curl -i -X POST http://localhost:4873/mcp -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}'`
+  should respond.
+- **Godot not found:** pass the path, e.g. `./mcps/godot/v1-docker/start-mcp.sh /opt/godot/godot`.

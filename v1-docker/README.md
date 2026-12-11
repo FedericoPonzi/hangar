@@ -1,47 +1,41 @@
-# v1-docker: agent CLIs in a Docker container
+# v1-docker: Docker container
 
-Runs Copilot CLI (or Claude Code, Gemini CLI, Codex) in a container with your
-project bind-mounted. Commands below run from `v1-docker/`.
+Runs the agent in a Docker container with your project bind-mounted. Commands
+below run from `v1-docker/`.
 
-## What you need
+## Requirements
 
-- Docker Engine, usable without `sudo` (`docker ps` works). On Ubuntu you can use
-  [`../common/install-docker-ubuntu.sh`](../common/README.md).
+Docker Engine, usable without `sudo` (`docker ps` works). On Ubuntu you can use
+[`../common/install-docker-ubuntu.sh`](../common/README.md#docker-engine-on-ubuntu).
 
-## Get started
+## Use
 
 ```bash
-./build.sh                                        # build the image (re-run to update the CLIs)
+./build.sh                                        # build the image
 ./run.sh ~/my-project copilot auth login --device # first time: log in
-./run.sh ~/my-project                             # start Copilot in that project
+./run.sh ~/my-project                             # start Copilot
 ```
 
-Usage, project path, worktrees, the git check, config dir, extra packages, clipboard
-and versions work as described in the [main README](../README.md).
+Rebuild after changing `COPILOT_VERSION` or [`common/Dockerfile`](../common/Dockerfile).
+Usage and settings (`HARNESS`, `AGENT_CONFIG_DIR`, `COPILOT_VERSION`) are described
+in the [main README](../README.md); `HOST_COPILOT_HOME` also works for Copilot.
 
-## Settings
-
-`HARNESS`, `AGENT_CONFIG_DIR` and `COPILOT_VERSION` are described in the
-[main README](../README.md); `HOST_COPILOT_HOME` also works for Copilot.
-
-## Clipboard
-
-`run.sh` starts [`clip-bridge.py`](../common/clipboard/clip-bridge.py) on the
-host and mounts an `xclip` stand-in into the container that can only *set* the
-clipboard — the container gets no display access. Pasting uses your terminal's
-normal paste.
+The clipboard bridge runs on the host, and the container gets an `xclip`
+stand-in that can only *set* the clipboard, with no display access. Paste with
+your terminal as usual.
 
 ## Troubleshooting
 
 - **Root-owned files in your project or config:** always launch through `./run.sh`;
   fix with `sudo chown -R $(id -u):$(id -g) ~/dev/copilot_config`.
-- **Asked to log in every time:** check `AGENT_CONFIG_DIR` points at a directory that persists.
+- **Asked to log in every time:** check that `AGENT_CONFIG_DIR` points at a
+  persistent directory.
 - **Copy does nothing:** install `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11).
 
 ## Tests
 
-Unit tests for `run.sh` (arguments, mounts, agent selection). They use a fake
-`docker`, so nothing is started. From the repository root:
+Unit tests for `run.sh` use a fake `docker`, so nothing is started. From the
+repository root:
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s v1-docker/tests -v
