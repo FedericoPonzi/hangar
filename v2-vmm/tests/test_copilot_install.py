@@ -11,6 +11,15 @@ DOCKERFILE = VMM_DIR.parent / "common" / "Dockerfile"
 
 
 class CopilotInstallTests(unittest.TestCase):
+    def test_both_images_preinstall_ffmpeg(self):
+        source = DOCKERFILE.read_text().replace("\\\n", "")
+        toolchain, _, targets = source.partition("\nFROM toolchain AS v1\n")
+        installs = re.findall(
+            r"apt-get install -y --no-install-recommends ([^&\n]+)", toolchain,
+        )
+        self.assertTrue(any("ffmpeg" in install.split() for install in installs))
+        self.assertIn("\nFROM toolchain AS v2\n", targets)
+
     def setUp(self):
         _, _, self.stage = DOCKERFILE.read_text().replace("\\\n", "").partition(
             "\nFROM toolchain AS v2\n"
