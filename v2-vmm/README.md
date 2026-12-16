@@ -81,8 +81,16 @@ Save screenshots inside the project so they survive the VM exiting.
 ## Running several VMs
 
 Up to 8 VMs can run at once; allow more with `TAP_POOL_SIZE=16 ./doctor.sh --fix`.
-Each gets `MEM_MIB` (8 GiB by default) of RAM. Host memory is allocated on
-demand, but simultaneous peaks can exhaust it.
+Each gets `MEM_MIB` (8 GiB by default) of RAM. A guest doesn't give RAM back
+while it runs, so all running VMs share one memory budget (`VMM_MEM_BUDGET_MIB`):
+a launch whose `MEM_MIB` would push the total over it is refused before
+anything is set up. Use a smaller `MEM_MIB` for light sessions to fit more VMs.
+
+Each Firecracker also runs in a systemd user scope under
+`copilot_wrapper_v2.slice`, capped just above the budget, so VMs that outgrow it
+are throttled or killed instead of freezing the desktop. Check usage with
+`systemctl --user status copilot_wrapper_v2.slice`. Without a systemd user
+session (or its memory controller) the VM still boots, with a warning.
 
 Copilot's history database (`session-store.db`) can't be shared over NFS, so
 each VM works on a private copy that is merged back when it exits. A VM's
@@ -118,6 +126,8 @@ lack it); pick one with `--sqlite3 /path/to/sqlite3`.
 |----------|---------|-|
 | `HARNESS`, `AGENT_CONFIG_DIR`, `COPILOT_VERSION` | | See the [main README](../README.md); `HOST_COPILOT_HOME` also works for Copilot |
 | `VCPUS` / `MEM_MIB` | `6` / `8192` | VM CPUs and memory in MiB |
+| `VMM_MEM_BUDGET_MIB` | host RAM minus the larger of 4 GiB or 25% | Total `MEM_MIB` all running VMs may reserve |
+| `VMM_CGROUP` | `1` | `0` runs Firecracker outside the capped systemd slice |
 | `SCRATCH_MB` | `8192` | Writable space in the VM on top of the image, discarded on exit |
 | `TAP_POOL_SIZE` | `8` | VMs that can run at once (applied by `doctor.sh --fix`) |
 | `QUIET` | `1` | `0` shows kernel and Firecracker boot output |

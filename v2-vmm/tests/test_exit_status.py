@@ -198,6 +198,9 @@ exit "$TEST_FC_STATUS"
             "VMM_PRIV_DIR": str(self.root / "no-priv-helper"),
             "VMM_PRIV_STAGING_ROOT": str(self.staging),
             "TAP_POOL_SIZE": "1",
+            # Never touch the real host's systemd or size the budget from its RAM.
+            "VMM_CGROUP": "0",
+            "VMM_MEM_BUDGET_MIB": "1048576",
             "TERM": "dumb",
             "TEST_CALLS": str(self.calls),
             "TEST_META_CMD": str(self.meta_cmd),

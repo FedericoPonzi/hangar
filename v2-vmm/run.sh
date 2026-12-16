@@ -21,7 +21,8 @@
 # exit. The agent's auth/config dir (see AGENT_CONFIG_DIR) is live-mounted the same
 # way, so its state is saved as it's written. Nothing else is ever shared.
 #
-# Concurrency: run as many instances as the tap pool allows (default 8). Each gets
+# Concurrency: run as many instances as the tap pool and the host memory budget
+# (VMM_MEM_BUDGET_MIB) allow. Each gets
 # its own scratch disk (over the shared read-only rootfs), tap + guest IP, and per-VM NFS export. NFS makes shared
 # project access safe (it's a real shared filesystem).
 #
@@ -184,6 +185,32 @@ case "${SCRATCH_MB}" in
   *) SCRATCH_MB=$(( 10#${SCRATCH_MB} )) ;;
 esac
 [ "${SCRATCH_MB}" -gt 0 ] || die "SCRATCH_MB must be a positive number of MiB."
+case "${MEM_MIB}" in
+  ''|*[!0-9]*) MEM_MIB=0 ;;
+  *) MEM_MIB=$(( 10#${MEM_MIB} )) ;;
+esac
+[ "${MEM_MIB}" -gt 0 ] || die "MEM_MIB must be a positive number of MiB."
+# Host memory budget shared by ALL running VMs. A guest never hands RAM back to the
+# host while it runs, so the sum of every live VM's MEM_MIB is what the host may be
+# asked for; past that the desktop starves. Default: MemTotal minus the larger of
+# 4 GiB or a quarter of it.
+if [ -z "${VMM_MEM_BUDGET_MIB:-}" ]; then
+  HOST_MEM_MIB=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || true)
+  case "${HOST_MEM_MIB}" in
+    ''|*[!0-9]*) die "cannot read MemTotal from /proc/meminfo; set VMM_MEM_BUDGET_MIB." ;;
+  esac
+  HOST_MEM_RESERVE=$(( HOST_MEM_MIB / 4 ))
+  [ "${HOST_MEM_RESERVE}" -ge 4096 ] || HOST_MEM_RESERVE=4096
+  VMM_MEM_BUDGET_MIB=$(( HOST_MEM_MIB - HOST_MEM_RESERVE ))
+fi
+case "${VMM_MEM_BUDGET_MIB}" in
+  ''|*[!0-9]*) die "VMM_MEM_BUDGET_MIB must be a number of MiB." ;;
+  *) VMM_MEM_BUDGET_MIB=$(( 10#${VMM_MEM_BUDGET_MIB} )) ;;
+esac
+# VMM_CGROUP (default ON; set VMM_CGROUP=0 to opt out) -> run each Firecracker in a
+# systemd user scope under one slice capped at the budget (see "Boot").
+VMM_CGROUP=${VMM_CGROUP-1}
+case "${VMM_CGROUP}" in 0|false|no|off|"") VMM_CGROUP="" ;; *) VMM_CGROUP=1 ;; esac
 
 # Root-only steps (per-boot setup, per-run NFS export) go through the root-owned
 # helper from install-privileged.sh when it's installed, current and allowed by
@@ -338,6 +365,39 @@ done
   || die "the VM network is not set up (no ${TAP_PREFIX}0). Run: ${SCRIPT_DIR}/doctor.sh --fix"
 [ -n "${TAP_INDEX}" ] || die "all ${SLOTS} VM slots are busy. Wait for one to free up, or allow more VMs at once
        (each uses ${MEM_MIB} MiB of RAM): TAP_POOL_SIZE=$(( SLOTS * 2 )) ${SCRIPT_DIR}/doctor.sh --fix"
+
+# --- Reserve this VM's RAM against the shared host budget -------------------
+# Each VM records its MEM_MIB next to its slot lock. A reservation counts only while
+# that slot lock is held (by run.sh, or by the Firecracker that inherits it), so
+# crashed runs never leak budget. Checked before any sudo prompt or export.
+MEM_RESERVATION="${LOCK_DIR}/${TAP_PREFIX}${TAP_INDEX}.mem"
+rm -f "${MEM_RESERVATION}"
+mem_reserve() {
+  local budget_fd lock_fd f mib used=0
+  exec {budget_fd}>"${LOCK_DIR}/mem-budget.lock"
+  flock "${budget_fd}"
+  for f in "${LOCK_DIR}/${TAP_PREFIX}"*.mem; do
+    [ -e "${f}" ] && [ "${f}" != "${MEM_RESERVATION}" ] || continue
+    exec {lock_fd}>"${f%.mem}.lock"
+    if flock -n "${lock_fd}"; then
+      rm -f "${f}"
+      exec {lock_fd}>&-
+      continue
+    fi
+    exec {lock_fd}>&-
+    mib=$(cat "${f}" 2>/dev/null || true)
+    case "${mib}" in ''|*[!0-9]*) continue ;; esac
+    used=$(( used + 10#${mib} ))
+  done
+  if [ $(( used + MEM_MIB )) -gt "${VMM_MEM_BUDGET_MIB}" ]; then
+    die "not enough host memory for another VM: ${used} MiB already reserved by running VMs
+       + ${MEM_MIB} MiB for this one exceeds VMM_MEM_BUDGET_MIB=${VMM_MEM_BUDGET_MIB} MiB.
+       Stop a VM, launch with a smaller MEM_MIB, or raise VMM_MEM_BUDGET_MIB."
+  fi
+  echo "${MEM_MIB}" > "${MEM_RESERVATION}"
+  exec {budget_fd}>&-
+}
+mem_reserve
 
 TAP_DEV="${TAP_PREFIX}${TAP_INDEX}"
 GUEST_IP="172.16.0.$(( 10 + TAP_INDEX ))"
@@ -694,6 +754,30 @@ sed -e "s|@KERNEL@|$(sed_rep "${KERNEL}")|g" \
 # real terminal stdin (fd 3).
 FC_PID_FILE="${RUN_BASE}/fc-${TAP_INDEX}.pid"
 
+# Every Firecracker runs in its own transient scope under one user slice capped just
+# above the budget (headroom for VMM overhead and disk-image page cache). If the VMs
+# outgrow it, the kernel reclaims and, past MemoryMax, OOM-kills inside the slice
+# instead of starving the desktop. `systemd-run --scope` execs the command, so FC_PID
+# stays Firecracker's own PID. The slice name has no '-' (that would nest it).
+VMM_SLICE=copilot_wrapper_v2.slice
+FC_SCOPE=()
+fc_cgroup_setup() {
+  local uid
+  uid=$(id -u)
+  command -v systemd-run >/dev/null 2>&1 && command -v systemctl >/dev/null 2>&1 || return 1
+  # Without a delegated memory controller the limits would silently do nothing.
+  grep -qw memory "/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers" \
+    2>/dev/null || return 1
+  systemctl --user set-property --runtime "${VMM_SLICE}" \
+    "MemoryHigh=$(( VMM_MEM_BUDGET_MIB + 512 ))M" "MemoryMax=$(( VMM_MEM_BUDGET_MIB + 1024 ))M" \
+    >/dev/null 2>&1 || return 1
+  FC_SCOPE=(systemd-run --user --scope --quiet --collect --slice="${VMM_SLICE}"
+            --unit="copilot-wrapper-v2-slot${TAP_INDEX}-$$" --)
+}
+if [ -n "${VMM_CGROUP}" ] && ! fc_cgroup_setup; then
+  echo "Warning: could not run Firecracker in the ${VMM_SLICE} systemd user slice; VM memory is not capped (VMM_CGROUP=0 silences this)." >&2
+fi
+
 say "==> Live-mounting '${WORK_REAL}' into the VM (exported only to ${GUEST_IP})"
 say "==> Booting microVM (${VCPUS} vCPU, ${MEM_MIB} MiB). Exit the guest (or let the"
 say "    command finish) to return — the VM reboots and Firecracker exits cleanly."
@@ -715,10 +799,10 @@ fi
 # It runs in RUN_DIR because the config's vsock uds_path is relative: an absolute
 # path under a deep checkout could exceed the 108-byte unix socket limit.
 if [ -n "${QUIET}" ]; then
-  ( cd "${RUN_DIR}" && exec "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" \
+  ( cd "${RUN_DIR}" && exec "${FC_SCOPE[@]}" "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" \
     --log-path "${FC_LOG}" --level Warn ) <&3 2>"${FC_ERR}" &
 else
-  ( cd "${RUN_DIR}" && exec "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" ) <&3 &
+  ( cd "${RUN_DIR}" && exec "${FC_SCOPE[@]}" "${FC_BIN}" --no-api --config-file "${VM_CONFIG}" ) <&3 &
 fi
 FC_PID=$!
 FC_START_US=$(( $(now_us) - TIMING_T0 ))
